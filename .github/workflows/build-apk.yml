@@ -24,11 +24,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build APK
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          gradle assembleDebug --no-daemon
+          mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Artha-v1.0.${{ github.run_number }}.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Artha-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Artha-v1.0.${{ github.run_number }}
+          path: app/build/outputs/apk/debug/Artha-v1.0.${{ github.run_number }}.apk
