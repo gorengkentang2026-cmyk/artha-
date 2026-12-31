@@ -1,5 +1,8 @@
 package com.stockbitidx.analyzer
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,6 +22,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -70,7 +74,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun StockbitIdxApp() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Analisa, 1 = Demo
     var tickerInput by remember { mutableStateOf("BBCA") }
     var activeTicker by remember { mutableStateOf("BBCA") }
@@ -128,7 +134,57 @@ fun StockbitIdxApp() {
         }
     }
 
-    LaunchedEffect(Unit) { loadStock("BBCA", Timeframe.D1) }
+    LaunchedEffect(Unit) {
+        loadStock("BBCA", Timeframe.D1)
+        val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+        val currentCode = if (Build.VERSION.SDK_INT >= 28) {
+            pInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            pInfo.versionCode.toLong()
+        }
+        availableUpdate = UpdateChecker.checkForUpdate(currentCode)
+    }
+
+    val updateInfo = availableUpdate
+    if (updateInfo != null) {
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Update Tersedia (v${updateInfo.versionName})",
+                    color = GreenPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Apa saja yang diperbarui:", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    updateInfo.changelog.forEach { item ->
+                        Text("• $item", color = TextMuted, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.downloadUrl))
+                        context.startActivity(intent)
+                        availableUpdate = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
+                ) {
+                    Text("Update Sekarang", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text("Nanti", color = TextMuted)
+                }
+            }
+        )
+    }
 
     // Live Tick 1s simulation
     LaunchedEffect(liveTickOn, activeTicker, timeframe) {
