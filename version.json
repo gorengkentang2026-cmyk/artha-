@@ -1,0 +1,11 @@
+{
+  "latestVersionCode": 8,
+  "latestVersionName": "1.0.8",
+  "downloadUrl": "https://github.com/gorengkentang2026-cmyk/artha-/releases/latest",
+  "changelog": [
+    "Fitur pop-up konfirmasi update otomatis saat aplikasi dibuka",
+    "Daftar rincian apa saja yang diperbarui (Changelog)",
+    "Penamaan file APK otomatis Artha-v1.0.x.apk",
+    "Integrasi upload otomatis ke GitHub Releases"
+  ]
+}
