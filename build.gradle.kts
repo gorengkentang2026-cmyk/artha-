@@ -1,5 +1,3 @@
-plugins {
-    id("com.android.application") version "8.5.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.20" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
-}
+     val buildNum = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
+     versionCode = buildNum
+     versionName = "1.0.$buildNum"
