@@ -12,8 +12,9 @@ android {
         applicationId = "com.stockbitidx.analyzer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        val buildNum = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = buildNum
+        versionName = "1.0.$buildNum"
     }
 
     buildFeatures {
