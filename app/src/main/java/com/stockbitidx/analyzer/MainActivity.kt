@@ -1,6 +1,8 @@
 package com.stockbitidx.analyzer
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -8,6 +10,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +26,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -29,8 +35,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 private val BgDark = Color(0xFF0B1117)
@@ -39,6 +48,7 @@ private val Surface2Dark = Color(0xFF19232F)
 private val GreenPrimary = Color(0xFF00B87C)
 private val RedDanger = Color(0xFFF05252)
 private val BlueInfo = Color(0xFF38BDF8)
+private val GoldWarn = Color(0xFFF59E0B)
 private val TextPrimary = Color(0xFFE8EEF5)
 private val TextMuted = Color(0xFF8FA1B3)
 
@@ -66,18 +76,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = BgDark, surface = SurfaceDark)) {
-                StockbitIdxApp()
+                ArthaApp()
             }
         }
     }
 }
 
 @Composable
-fun StockbitIdxApp() {
+fun ArthaApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("artha_demo_prefs", Context.MODE_PRIVATE) }
+
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Analisa, 1 = Demo
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Analisa, 1=Demo, 2=Berita, 3=Belajar
     var tickerInput by remember { mutableStateOf("BBCA") }
     var activeTicker by remember { mutableStateOf("BBCA") }
     var timeframe by remember { mutableStateOf(Timeframe.D1) }
@@ -85,17 +97,81 @@ fun StockbitIdxApp() {
     var analysis by remember { mutableStateOf<AnalysisResult?>(null) }
     var isLiveSource by remember { mutableStateOf(false) }
     var liveTickOn by remember { mutableStateOf(true) }
-    var zoomCount by remember { mutableIntStateOf(40) }
 
-    // Demo State
-    var demoCash by remember { mutableDoubleStateOf(10_000_000.0) }
-    val holdings = remember { mutableStateMapOf<String, Pair<Int, Double>>() } // ticker -> (lots, avgPrice)
+    // Pinch-to-zoom & pan state
+    var zoomCount by remember { mutableIntStateOf(38) }
+    var panOffset by remember { mutableIntStateOf(0) }
+
+    // News & Hot Stock Alert state
+    var newsList by remember { mutableStateOf<List<StockNewsItem>>(emptyList()) }
+    var hotAlerts by remember { mutableStateOf<List<HotStockAlert>>(emptyList()) }
+    var showHotPopup by remember { mutableStateOf<HotStockAlert?>(null) }
+
+    // Demo Account State (Persisted in SharedPreferences)
+    var demoCash by remember { mutableDoubleStateOf(prefs.getFloat("cash", 10_000_000f).toDouble()) }
+    val holdings = remember { mutableStateMapOf<String, Pair<Int, Double>>() }
     val lastPrices = remember { mutableStateMapOf<String, Double>() }
     val pendingOrders = remember { mutableStateListOf<PendingOrder>() }
     val historyList = remember { mutableStateListOf<DemoTradeHistory>() }
 
+    fun saveDemoState() {
+        val hJson = JSONObject()
+        holdings.forEach { (k, v) ->
+            hJson.put(k, JSONObject().put("lots", v.first).put("avg", v.second))
+        }
+        val histArr = JSONArray()
+        historyList.take(40).forEach { tx ->
+            histArr.put(
+                JSONObject()
+                    .put("ticker", tx.ticker)
+                    .put("side", tx.side)
+                    .put("lots", tx.lots)
+                    .put("price", tx.price)
+                    .put("total", tx.total)
+                    .put("pl", tx.realizedPL)
+            )
+        }
+        prefs.edit()
+            .putFloat("cash", demoCash.toFloat())
+            .putString("holdings", hJson.toString())
+            .putString("history", histArr.toString())
+            .apply()
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            val hStr = prefs.getString("holdings", null)
+            if (hStr != null) {
+                val obj = JSONObject(hStr)
+                obj.keys().forEach { k ->
+                    val item = obj.getJSONObject(k)
+                    holdings[k] = item.getInt("lots") to item.getDouble("avg")
+                }
+            }
+            val histStr = prefs.getString("history", null)
+            if (histStr != null) {
+                val arr = JSONArray(histStr)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    historyList.add(
+                        DemoTradeHistory(
+                            o.getString("ticker"),
+                            o.getString("side"),
+                            o.getInt("lots"),
+                            o.getDouble("price"),
+                            o.getDouble("total"),
+                            o.getDouble("pl")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun processPending(sym: String, curPrice: Double) {
         val toRemove = mutableListOf<PendingOrder>()
+        var changed = false
         pendingOrders.filter { it.ticker == sym }.forEach { o ->
             if (o.side == "BELI" && curPrice <= o.price) {
                 val ex = holdings[sym]
@@ -107,15 +183,18 @@ fun StockbitIdxApp() {
                 }
                 historyList.add(0, DemoTradeHistory(sym, "BELI", o.lots, o.price, o.reservedCash))
                 toRemove.add(o)
+                changed = true
             } else if (o.side == "JUAL" && curPrice >= o.price) {
                 val net = o.price * o.lots * 100 * (1 - 0.0025)
                 val cost = o.avgBuyPrice * o.lots * 100 * 1.0015
                 demoCash += net
                 historyList.add(0, DemoTradeHistory(sym, "JUAL", o.lots, o.price, net, net - cost))
                 toRemove.add(o)
+                changed = true
             }
         }
         pendingOrders.removeAll(toRemove)
+        if (changed) saveDemoState()
     }
 
     fun loadStock(sym: String, tf: Timeframe) {
@@ -123,6 +202,7 @@ fun StockbitIdxApp() {
         activeTicker = clean
         tickerInput = clean
         timeframe = tf
+        panOffset = 0
         scope.launch {
             val (data, live) = YahooFinanceService.fetchCandles(clean, tf)
             candles = data
@@ -131,62 +211,46 @@ fun StockbitIdxApp() {
             analysis = res
             lastPrices[clean] = res.currentPrice
             processPending(clean, res.currentPrice)
+            newsList = NewsService.fetchIdxNews("saham $clean BEI")
         }
     }
 
+    // Initial load: Stock + Update Check + Hot Stock Scan + News
     LaunchedEffect(Unit) {
         loadStock("BBCA", Timeframe.D1)
-        val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        val currentCode = if (Build.VERSION.SDK_INT >= 28) {
-            pInfo.longVersionCode
-        } else {
-            @Suppress("DEPRECATION")
-            pInfo.versionCode.toLong()
-        }
-        availableUpdate = UpdateChecker.checkForUpdate(currentCode)
-    }
 
-    val updateInfo = availableUpdate
-    if (updateInfo != null) {
-        AlertDialog(
-            onDismissRequest = { availableUpdate = null },
-            containerColor = SurfaceDark,
-            title = {
-                Text(
-                    "Update Tersedia (v${updateInfo.versionName})",
-                    color = GreenPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Apa saja yang diperbarui:", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                    updateInfo.changelog.forEach { item ->
-                        Text("• $item", color = TextMuted, fontSize = 13.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.downloadUrl))
-                        context.startActivity(intent)
-                        availableUpdate = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
-                ) {
-                    Text("Update Sekarang", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { availableUpdate = null }) {
-                    Text("Nanti", color = TextMuted)
-                }
+        // Check APK Update
+        try {
+            val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val currentCode = if (Build.VERSION.SDK_INT >= 28) {
+                pInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pInfo.versionCode.toLong()
             }
-        )
+            availableUpdate = UpdateChecker.checkForUpdate(currentCode)
+        } catch (_: Exception) {
+        }
+
+        // Scan hot stocks & notify user if strong buy candidate found
+        val alerts = NewsService.scanHotStocks(listOf("BBCA", "BBRI", "BMRI", "TLKM", "ASII", "AMMN"))
+        hotAlerts = alerts
+        if (alerts.isNotEmpty()) {
+            showHotPopup = alerts.first()
+        }
     }
 
-    // Live Tick 1s simulation
+    // Periodic News & Hot Stock Auto-Update every 2 minutes
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(120_000L)
+            val alerts = NewsService.scanHotStocks(listOf("BBCA", "BBRI", "BMRI", "TLKM", "ASII"))
+            if (alerts.isNotEmpty()) hotAlerts = alerts
+            newsList = NewsService.fetchIdxNews("saham $activeTicker IHSG")
+        }
+    }
+
+    // Live Tick 1s movement
     LaunchedEffect(liveTickOn, activeTicker, timeframe) {
         while (liveTickOn) {
             delay(1000L)
@@ -211,6 +275,79 @@ fun StockbitIdxApp() {
         }
     }
 
+    // Pop-up Update Aplikasi
+    val updateInfo = availableUpdate
+    if (updateInfo != null) {
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Update Artha Tersedia (v${updateInfo.versionName})",
+                    color = GreenPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Pembaruan terbaru:", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    updateInfo.changelog.forEach { item ->
+                        Text("• $item", color = TextMuted, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.downloadUrl)))
+                        availableUpdate = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
+                ) { Text("Download & Update", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) { Text("Nanti", color = TextMuted) }
+            }
+        )
+    }
+
+    // Pop-up Notifikasi Saham Berpotensi Naik
+    val hotItem = showHotPopup
+    if (hotItem != null && updateInfo == null) {
+        AlertDialog(
+            onDismissRequest = { showHotPopup = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text("Info Saham Potensial Naik!", color = GoldWarn, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "${hotItem.ticker}.JK (${StockAnalyzer.formatRp(hotItem.price)})",
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("Sinyal: ${hotItem.verdict} (Skor ${hotItem.score}/100)", color = GreenPrimary)
+                    Text(hotItem.reason, color = TextMuted, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        loadStock(hotItem.ticker, timeframe)
+                        selectedTab = 0
+                        showHotPopup = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
+                ) { Text("Lihat Analisa", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHotPopup = null }) { Text("Tutup", color = TextMuted) }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -219,19 +356,16 @@ fun StockbitIdxApp() {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header & Tabs
-        Text("Artha • Saham BEI", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                label = { Text("Analisa") }
-            )
-            FilterChip(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                label = { Text("Demo") }
-            )
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Artha • Saham Analisa", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Panduan Cerdas Saham BEI untuk Pemula", color = TextMuted, fontSize = 12.sp)
+            }
             FilterChip(
                 selected = liveTickOn,
                 onClick = { liveTickOn = !liveTickOn },
@@ -239,123 +373,179 @@ fun StockbitIdxApp() {
             )
         }
 
-        // Search Bar
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = tickerInput,
-                onValueChange = { tickerInput = it.uppercase() },
-                label = { Text("Kode Saham") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = { loadStock(tickerInput, timeframe) },
-                colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
-            ) {
-                Text("Analisa", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        // Watchlist Chips
+        // 4 Main Navigation Tabs
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("BBCA", "BBRI", "BMRI", "TLKM", "ASII", "GOTO").forEach { code ->
-                AssistChip(
-                    onClick = { loadStock(code, timeframe) },
-                    label = { Text(code, color = if (code == activeTicker) GreenPrimary else TextMuted) }
+            listOf("Analisa", "Demo", "Berita", "Belajar").forEachIndexed { idx, label ->
+                FilterChip(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    label = { Text(label, fontWeight = FontWeight.SemiBold) }
                 )
             }
         }
 
-        val res = analysis
-        if (selectedTab == 0 && res != null) {
-            // Summary Card
-            Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("$activeTicker.JK • ${if (isLiveSource) "Live" else "Simulasi"}", color = TextMuted, fontSize = 12.sp)
-                    Text(StockAnalyzer.formatRp(res.currentPrice), color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        "${res.verdict} (Skor ${res.score}/100)",
-                        color = if (res.verdictBullish) GreenPrimary else RedDanger,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+        // Search & Watchlist (shown on Analisa & Demo)
+        if (selectedTab == 0 || selectedTab == 1) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = tickerInput,
+                    onValueChange = { tickerInput = it.uppercase() },
+                    label = { Text("Kode Saham") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = { loadStock(tickerInput, timeframe) },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
+                ) { Text("Cari", fontWeight = FontWeight.Bold) }
             }
 
-            // 3 Action Cards: Beli, Target Jual, Stop Loss
-            ActionBox("1. BELI DI HARGA", "${StockAnalyzer.formatRp(res.plan.entryLow)} – ${StockAnalyzer.formatRp(res.plan.entryHigh)}", BlueInfo)
-            ActionBox("2. TARGET JUAL (TP 1 / TP 2)", "${StockAnalyzer.formatRp(res.plan.tp1)} (+${"%.1f".format(res.plan.tp1Pct)}%) | ${StockAnalyzer.formatRp(res.plan.tp2)}", GreenPrimary)
-            ActionBox("3. BATAS RUGI (STOP LOSS)", "${StockAnalyzer.formatRp(res.plan.sl)} (${"%.1f".format(res.plan.slPct)}%)", RedDanger)
-
-            // Timeframe & Zoom Bar
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Timeframe.entries.forEach { tf ->
-                    FilterChip(
-                        selected = tf == timeframe,
-                        onClick = { loadStock(activeTicker, tf) },
-                        label = { Text(tf.label) }
+                listOf("BBCA", "BBRI", "BMRI", "TLKM", "ASII", "GOTO", "AMMN").forEach { code ->
+                    AssistChip(
+                        onClick = { loadStock(code, timeframe) },
+                        label = { Text(code, color = if (code == activeTicker) GreenPrimary else TextMuted) }
                     )
                 }
-                AssistChip(onClick = { zoomCount = max(12, zoomCount - 8) }, label = { Text("🔍+") })
-                AssistChip(onClick = { zoomCount = min(65, zoomCount + 10) }, label = { Text("🔍-") })
+            }
+        }
+
+        val res = analysis
+        when (selectedTab) {
+            0 -> if (res != null) {
+                // Summary Card
+                Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("$activeTicker.JK • ${if (isLiveSource) "Live Data" else "Simulasi"}", color = TextMuted, fontSize = 12.sp)
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(StockAnalyzer.formatRp(res.currentPrice), color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                            val chgSign = if (res.change >= 0) "+" else ""
+                            Text(
+                                "$chgSign${"%.2f".format(res.changePct)}%",
+                                color = if (res.change >= 0) GreenPrimary else RedDanger,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            "${res.verdict} (Skor ${res.score}/100)",
+                            color = if (res.verdictBullish) GreenPrimary else RedDanger,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // 3 Clear Decision Boxes
+                ActionBox("1. AREA BELI (ENTRY)", "${StockAnalyzer.formatRp(res.plan.entryLow)} – ${StockAnalyzer.formatRp(res.plan.entryHigh)}", BlueInfo)
+                ActionBox("2. TARGET JUAL (TP 1 / TP 2)", "${StockAnalyzer.formatRp(res.plan.tp1)} (+${"%.1f".format(res.plan.tp1Pct)}%) | ${StockAnalyzer.formatRp(res.plan.tp2)}", GreenPrimary)
+                ActionBox("3. BATAS RUGI (STOP LOSS)", "${StockAnalyzer.formatRp(res.plan.sl)} (${"%.1f".format(res.plan.slPct)}%)", RedDanger)
+
+                // Timeframe Bar
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Timeframe.entries.forEach { tf ->
+                        FilterChip(
+                            selected = tf == timeframe,
+                            onClick = { loadStock(activeTicker, tf) },
+                            label = { Text(tf.label) }
+                        )
+                    }
+                    AssistChip(onClick = { zoomCount = max(12, zoomCount - 8) }, label = { Text("+") })
+                    AssistChip(onClick = { zoomCount = min(65, zoomCount + 10) }, label = { Text("-") })
+                }
+
+                // Zoomable Candlestick with Realtime Price Tag
+                CandlestickChart(
+                    candles = candles,
+                    zoomCount = zoomCount,
+                    panOffset = panOffset,
+                    plan = res.plan,
+                    currentPrice = res.currentPrice,
+                    onZoomChange = { delta -> zoomCount = (zoomCount + delta).coerceIn(12, max(15, candles.size)) },
+                    onPanChange = { delta -> panOffset = (panOffset + delta).coerceIn(0, max(0, candles.size - zoomCount)) }
+                )
+
+                // Detailed Explanation of Line Colors & Analysis Method (Requirement #9)
+                ChartExplanationCard(res)
             }
 
-            // Candlestick Canvas
-            CandlestickChart(candles.takeLast(zoomCount), res.plan)
-        } else if (selectedTab == 1 && res != null) {
-            DemoTradingScreen(
-                activeTicker = activeTicker,
-                currentPrice = res.currentPrice,
-                demoCash = demoCash,
-                holdings = holdings,
-                lastPrices = lastPrices,
-                pendingOrders = pendingOrders,
-                historyList = historyList,
-                onBuy = { lots, price ->
-                    val cost = price * lots * 100 * 1.0015
-                    if (cost <= demoCash) {
-                        demoCash -= cost
-                        if (price >= res.currentPrice) {
-                            val ex = holdings[activeTicker]
-                            if (ex != null) {
-                                val nl = ex.first + lots
-                                holdings[activeTicker] = nl to ((ex.first * ex.second + lots * price) / nl)
+            1 -> if (res != null) {
+                DemoTradingScreen(
+                    activeTicker = activeTicker,
+                    currentPrice = res.currentPrice,
+                    candles = candles,
+                    isIntraday = timeframe.isIntraday,
+                    demoCash = demoCash,
+                    holdings = holdings,
+                    lastPrices = lastPrices,
+                    pendingOrders = pendingOrders,
+                    historyList = historyList,
+                    onBuy = { lots, price ->
+                        val cost = price * lots * 100 * 1.0015
+                        if (cost <= demoCash) {
+                            demoCash -= cost
+                            if (price >= res.currentPrice) {
+                                val ex = holdings[activeTicker]
+                                if (ex != null) {
+                                    val nl = ex.first + lots
+                                    holdings[activeTicker] = nl to ((ex.first * ex.second + lots * price) / nl)
+                                } else {
+                                    holdings[activeTicker] = lots to price
+                                }
+                                historyList.add(0, DemoTradeHistory(activeTicker, "BELI", lots, price, cost))
                             } else {
-                                holdings[activeTicker] = lots to price
+                                pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "BELI", lots, price, reservedCash = cost))
                             }
-                            historyList.add(0, DemoTradeHistory(activeTicker, "BELI", lots, price, cost))
-                        } else {
-                            pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "BELI", lots, price, reservedCash = cost))
+                            saveDemoState()
                         }
-                    }
-                },
-                onSell = { lots, price ->
-                    val ex = holdings[activeTicker]
-                    if (ex != null && lots <= ex.first) {
-                        val rem = ex.first - lots
-                        if (rem <= 0) holdings.remove(activeTicker) else holdings[activeTicker] = rem to ex.second
-                        if (price <= res.currentPrice) {
-                            val net = price * lots * 100 * (1 - 0.0025)
-                            val cost = ex.second * lots * 100 * 1.0015
-                            demoCash += net
-                            historyList.add(0, DemoTradeHistory(activeTicker, "JUAL", lots, price, net, net - cost))
-                        } else {
-                            pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "JUAL", lots, price, avgBuyPrice = ex.second))
+                    },
+                    onSell = { lots, price ->
+                        val ex = holdings[activeTicker]
+                        if (ex != null && lots <= ex.first) {
+                            val rem = ex.first - lots
+                            if (rem <= 0) holdings.remove(activeTicker) else holdings[activeTicker] = rem to ex.second
+                            if (price <= res.currentPrice) {
+                                val net = price * lots * 100 * (1 - 0.0025)
+                                val cost = ex.second * lots * 100 * 1.0015
+                                demoCash += net
+                                historyList.add(0, DemoTradeHistory(activeTicker, "JUAL", lots, price, net, net - cost))
+                            } else {
+                                pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "JUAL", lots, price, avgBuyPrice = ex.second))
+                            }
+                            saveDemoState()
                         }
+                    },
+                    onReset = {
+                        demoCash = 10_000_000.0
+                        holdings.clear()
+                        pendingOrders.clear()
+                        historyList.clear()
+                        saveDemoState()
                     }
+                )
+            }
+
+            2 -> NewsScreen(
+                activeTicker = activeTicker,
+                hotAlerts = hotAlerts,
+                newsList = newsList,
+                onSelectTicker = { t ->
+                    loadStock(t, timeframe)
+                    selectedTab = 0
                 },
-                onReset = {
-                    demoCash = 10_000_000.0
-                    holdings.clear()
-                    pendingOrders.clear()
-                    historyList.clear()
+                onOpenLink = { url ->
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                 }
             )
+
+            3 -> BeginnerGuideScreen()
         }
     }
 }
@@ -372,30 +562,114 @@ fun ActionBox(title: String, value: String, accent: Color) {
 }
 
 @Composable
-fun CandlestickChart(candles: List<Candle>, plan: TradePlan) {
+fun CandlestickChart(
+    candles: List<Candle>,
+    zoomCount: Int,
+    panOffset: Int,
+    plan: TradePlan,
+    currentPrice: Double,
+    onZoomChange: (Int) -> Unit,
+    onPanChange: (Int) -> Unit
+) {
     if (candles.isEmpty()) return
+    val total = candles.size
+    val count = zoomCount.coerceIn(12, total)
+    val endIdx = (total - panOffset).coerceIn(count, total)
+    val startIdx = max(0, endIdx - count)
+    val visible = candles.subList(startIdx, endIdx)
+
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(230.dp).padding(12.dp)) {
-            val minP = min(candles.minOf { it.low }, plan.sl) * 0.995
-            val maxP = max(candles.maxOf { it.high }, plan.tp2) * 1.005
-            val range = max(1.0, maxP - minP)
-            val yOf = { p: Double -> ((maxP - p) / range * size.height).toFloat() }
+        Column(Modifier.padding(10.dp)) {
+            Text(
+                "Cubit 2 jari untuk zoom • Geser untuk histori",
+                color = TextMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(250.dp)
+                    .pointerInput(total) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            if (zoom > 1.03f) onZoomChange(-2)
+                            else if (zoom < 0.97f) onZoomChange(2)
+                            if (pan.x > 18f) onPanChange(1)
+                            else if (pan.x < -18f) onPanChange(-1)
+                        }
+                    }
+            ) {
+                val rightPad = 140f
+                val chartW = max(100f, size.width - rightPad)
+                val minP = min(visible.minOf { it.low }, plan.sl) * 0.994
+                val maxP = max(visible.maxOf { it.high }, plan.tp2) * 1.006
+                val range = max(1.0, maxP - minP)
+                val yOf = { p: Double -> ((maxP - p) / range * size.height).toFloat() }
 
-            val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-            drawLine(GreenPrimary, Offset(0f, yOf(plan.tp1)), Offset(size.width, yOf(plan.tp1)), strokeWidth = 2f, pathEffect = dash)
-            drawLine(BlueInfo, Offset(0f, yOf(plan.entryMid)), Offset(size.width, yOf(plan.entryMid)), strokeWidth = 2f, pathEffect = dash)
-            drawLine(RedDanger, Offset(0f, yOf(plan.sl)), Offset(size.width, yOf(plan.sl)), strokeWidth = 2f, pathEffect = dash)
+                val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                // TP1 & TP2 (Hijau)
+                drawLine(GreenPrimary, Offset(0f, yOf(plan.tp1)), Offset(chartW, yOf(plan.tp1)), strokeWidth = 2.5f, pathEffect = dash)
+                // Entry (Biru)
+                drawLine(BlueInfo, Offset(0f, yOf(plan.entryMid)), Offset(chartW, yOf(plan.entryMid)), strokeWidth = 2.5f, pathEffect = dash)
+                // Stop Loss (Merah)
+                drawLine(RedDanger, Offset(0f, yOf(plan.sl)), Offset(chartW, yOf(plan.sl)), strokeWidth = 2.5f, pathEffect = dash)
 
-            val stepX = size.width / candles.size
-            val cw = max(4f, stepX * 0.6f)
-            candles.forEachIndexed { i, c ->
-                val cx = i * stepX + stepX / 2f
-                val col = if (c.close >= c.open) GreenPrimary else RedDanger
-                drawLine(col, Offset(cx, yOf(c.high)), Offset(cx, yOf(c.low)), strokeWidth = 2.5f)
-                val top = yOf(max(c.open, c.close))
-                val bot = yOf(min(c.open, c.close))
-                drawRect(col, topLeft = Offset(cx - cw / 2f, top), size = Size(cw, max(3f, bot - top)))
+                // Realtime Current Price Line (Kuning)
+                val curY = yOf(currentPrice)
+                drawLine(GoldWarn, Offset(0f, curY), Offset(chartW, curY), strokeWidth = 2f, pathEffect = dash)
+
+                val stepX = chartW / visible.size
+                val cw = max(5f, stepX * 0.62f)
+                visible.forEachIndexed { i, c ->
+                    val cx = i * stepX + stepX / 2f
+                    val col = if (c.close >= c.open) GreenPrimary else RedDanger
+                    drawLine(col, Offset(cx, yOf(c.high)), Offset(cx, yOf(c.low)), strokeWidth = 2.5f)
+                    val top = yOf(max(c.open, c.close))
+                    val bot = yOf(min(c.open, c.close))
+                    drawRect(col, topLeft = Offset(cx - cw / 2f, top), size = Size(cw, max(3f, bot - top)))
+                }
+
+                // Price labels on right axis + Realtime Price Tag
+                val paint = Paint().apply {
+                    isAntiAlias = true
+                    textSize = 26f
+                }
+                fun drawTag(y: Float, text: String, bgColor: Int, textColor: Int) {
+                    paint.color = bgColor
+                    drawRect(Color(bgColor), topLeft = Offset(chartW + 6f, y - 22f), size = Size(rightPad - 8f, 34f))
+                    paint.color = textColor
+                    drawContext.canvas.nativeCanvas.drawText(text, chartW + 12f, y + 3f, paint)
+                }
+
+                drawTag(yOf(plan.tp1), "TP ${plan.tp1.roundToInt()}", android.graphics.Color.parseColor("#00B87C"), android.graphics.Color.BLACK)
+                drawTag(yOf(plan.entryMid), "BELI ${plan.entryMid.roundToInt()}", android.graphics.Color.parseColor("#38BDF8"), android.graphics.Color.BLACK)
+                drawTag(yOf(plan.sl), "SL ${plan.sl.roundToInt()}", android.graphics.Color.parseColor("#F05252"), android.graphics.Color.WHITE)
+                drawTag(curY, "NOW ${currentPrice.roundToInt()}", android.graphics.Color.parseColor("#F59E0B"), android.graphics.Color.BLACK)
             }
+        }
+    }
+}
+
+@Composable
+fun ChartExplanationCard(res: AnalysisResult) {
+    Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Penjelasan Warna Garis & Metode Analisa", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+
+            Text("• Garis BIRU (BELI / Entry): Area beli aman di sekitar Support (${StockAnalyzer.formatRp(res.plan.entryMid)}). Dihitung dari titik terendah (Swing Low / Pivot S1) agar tidak membeli di harga pucuk.", color = BlueInfo, fontSize = 13.sp)
+            Text("• Garis HIJAU (TP / Target Jual): Area ambil untung (${StockAnalyzer.formatRp(res.plan.tp1)}). Dihitung dari batas atas (Resistance / Pivot R1) sebelum harga berisiko berbalik turun.", color = GreenPrimary, fontSize = 13.sp)
+            Text("• Garis MERAH (SL / Stop Loss): Batas rugi maksimal (${StockAnalyzer.formatRp(res.plan.sl)}). Ditempatkan di bawah Support + jarak volatilitas ATR agar modal terlindungi jika tren batal naik.", color = RedDanger, fontSize = 13.sp)
+            Text("• Garis KUNING (NOW / Harga Realtime): Menunjukkan harga transaksi saat ini yang bergerak langsung mengikuti candle.", color = GoldWarn, fontSize = 13.sp)
+
+            HorizontalDivider(color = Surface2Dark)
+            Text("Metode Analisa yang Digunakan:", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(
+                "1. Moving Average (SMA 20 & SMA 50): Membaca arah tren naik atau turun.\n" +
+                    "2. RSI (14) — Saat ini ${"%.1f".format(res.rsi)}: Mengukur apakah harga sudah terlalu mahal (>70) atau murah (<32).\n" +
+                    "3. ATR (14) & Classic Pivot Points: Menentukan jarak aman TP dan Stop Loss sesuai fraksi harga resmi BEI (Rp ${res.tickSize.toInt()}).",
+                color = TextMuted,
+                fontSize = 12.sp
+            )
         }
     }
 }
@@ -404,6 +678,8 @@ fun CandlestickChart(candles: List<Candle>, plan: TradePlan) {
 fun DemoTradingScreen(
     activeTicker: String,
     currentPrice: Double,
+    candles: List<Candle>,
+    isIntraday: Boolean,
     demoCash: Double,
     holdings: Map<String, Pair<Int, Double>>,
     lastPrices: Map<String, Double>,
@@ -415,11 +691,22 @@ fun DemoTradingScreen(
 ) {
     var priceText by remember(activeTicker) { mutableStateOf(currentPrice.toInt().toString()) }
     var lotsText by remember { mutableStateOf("5") }
+    val backtest = remember(candles, isIntraday) { StockAnalyzer.runBacktest(candles, isIntraday) }
 
+    // Demo Accuracy Card (Backtest)
+    Card(colors = CardDefaults.cardColors(containerColor = Surface2Dark), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Uji Keakuratan Analisa ($activeTicker.JK)", color = GoldWarn, fontWeight = FontWeight.Bold)
+            Text("Win Rate Historis: ${"%.1f".format(backtest.winRate)}% (${backtest.wins} Menang • ${backtest.losses} Kalah)", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("Simulasi Saldo Uji: ${StockAnalyzer.formatRp(backtest.finalEquity)} (${if (backtest.totalReturnPct >= 0) "+" else ""}${"%.2f".format(backtest.totalReturnPct)}%)", color = if (backtest.totalReturnPct >= 0) GreenPrimary else RedDanger, fontSize = 13.sp)
+        }
+    }
+
+    // User Paper Trading Card
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Saldo Kas Demo: ${StockAnalyzer.formatRp(demoCash)}", color = GreenPrimary, fontWeight = FontWeight.Bold)
-            Text("Harga Pasar $activeTicker.JK: ${StockAnalyzer.formatRp(currentPrice)}", color = TextMuted, fontSize = 12.sp)
+            Text("Saldo Kas Demo Anda: ${StockAnalyzer.formatRp(demoCash)}", color = GreenPrimary, fontWeight = FontWeight.Bold)
+            Text("Harga Realtime $activeTicker.JK: ${StockAnalyzer.formatRp(currentPrice)}", color = TextMuted, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = priceText,
@@ -460,12 +747,30 @@ fun DemoTradingScreen(
         }
     }
 
-    // Riwayat Status: MENUNGGU / SEDANG BERJALAN / SELESAI
+    // Holdings
+    if (holdings.isNotEmpty()) {
+        Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Portofolio Anda", color = TextPrimary, fontWeight = FontWeight.Bold)
+                holdings.forEach { (sym, pair) ->
+                    val mkt = lastPrices[sym] ?: pair.second
+                    val pl = pair.first * 100 * (mkt - pair.second)
+                    Text(
+                        "• $sym: ${pair.first} Lot @ Avg ${StockAnalyzer.formatRp(pair.second)} | Floating: ${if (pl >= 0) "+" else ""}${StockAnalyzer.formatRp(pl)}",
+                        color = if (pl >= 0) GreenPrimary else RedDanger,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+    }
+
+    // History with MENUNGGU / SEDANG BERJALAN / SELESAI
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Riwayat Transaksi & Status", color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text("Riwayat Transaksi", color = TextPrimary, fontWeight = FontWeight.Bold)
             pendingOrders.forEach { o ->
-                Text("• ${o.ticker} ${o.side} ${o.lots} Lot @ ${StockAnalyzer.formatRp(o.price)} — [MENUNGGU]", color = BlueInfo, fontSize = 13.sp)
+                Text("• ${o.ticker} ${o.side} ${o.lots} Lot @ ${StockAnalyzer.formatRp(o.price)} — [MENUNGGU]", color = GoldWarn, fontSize = 13.sp)
             }
             historyList.forEach { tx ->
                 val holding = holdings[tx.ticker]
@@ -475,6 +780,83 @@ fun DemoTradingScreen(
             }
             if (pendingOrders.isEmpty() && historyList.isEmpty()) {
                 Text("Belum ada transaksi.", color = TextMuted, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun NewsScreen(
+    activeTicker: String,
+    hotAlerts: List<HotStockAlert>,
+    newsList: List<StockNewsItem>,
+    onSelectTicker: (String) -> Unit,
+    onOpenLink: (String) -> Unit
+) {
+    if (hotAlerts.isNotEmpty()) {
+        Card(colors = CardDefaults.cardColors(containerColor = Surface2Dark), shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Rekomendasi Saham Berpotensi Naik", color = GoldWarn, fontWeight = FontWeight.Bold)
+                hotAlerts.forEach { alert ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectTicker(alert.ticker) }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${alert.ticker}.JK (${StockAnalyzer.formatRp(alert.price)})", color = TextPrimary, fontWeight = FontWeight.Bold)
+                            Text(alert.reason, color = TextMuted, fontSize = 12.sp)
+                        }
+                        Text("Skor ${alert.score}", color = GreenPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Berita Saham Terkini ($activeTicker & BEI)", color = TextPrimary, fontWeight = FontWeight.Bold)
+            newsList.forEach { item ->
+                val sentColor = when (item.sentiment) {
+                    "POSITIF" -> GreenPrimary
+                    "WASPADA" -> RedDanger
+                    else -> BlueInfo
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenLink(item.link) }
+                        .padding(vertical = 6.dp)
+                ) {
+                    Text("[${item.sentiment}] ${item.source} • ${item.pubDate}", color = sentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(item.title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    HorizontalDivider(color = Surface2Dark, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BeginnerGuideScreen() {
+    val lessons = listOf(
+        "1. Apa itu Saham & 1 Lot?" to "Saham adalah bukti kepemilikan perusahaan. Di Bursa Efek Indonesia (BEI), minimal pembelian adalah 1 Lot = 100 lembar saham. Jadi jika harga BBCA Rp 9.850, maka 1 Lot = Rp 985.000.",
+        "2. Cara Membaca Candlestick" to "Candle HIJAU berarti harga ditutup lebih tinggi daripada harga buka (banyak pembeli). Candle MERAH berarti harga ditutup turun (banyak penjual). Garis tipis di atas/bawah disebut sumbu (ekor) yang menunjukkan harga tertinggi dan terendah.",
+        "3. Arti Support, Resistance, Entry, TP & SL" to "Support adalah batas bawah tempat harga sering memantul naik (cocok untuk Entry/Beli). Resistance adalah batas atas tempat harga sering tertahan (cocok untuk Take Profit / TP). Stop Loss (SL) adalah batas jual rugi otomatis agar kerugian tidak membesar.",
+        "4. Aturan Emas Pemula (Anti-Rugi)" to "Selalu siapkan batas risiko maksimal 1%–2% dari total modal per transaksi, jangan membeli sekaligus di satu harga (cicil di area Entry), dan jangan mengejar saham yang sudah naik terlalu tinggi (FOMO)."
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Panduan Belajar Saham untuk Pemula", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        lessons.forEach { (title, body) ->
+            Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(title, color = GreenPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(body, color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp)
+                }
             }
         }
     }

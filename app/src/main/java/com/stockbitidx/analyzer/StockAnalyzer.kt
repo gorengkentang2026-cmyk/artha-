@@ -211,4 +211,73 @@ object StockAnalyzer {
             )
         )
     }
+
+    data class BacktestSummary(
+        val totalTrades: Int,
+        val wins: Int,
+        val losses: Int,
+        val winRate: Double,
+        val finalEquity: Double,
+        val totalReturnPct: Double
+    )
+
+    fun runBacktest(candles: List<Candle>, isIntraday: Boolean, initialCapital: Double = 10_000_000.0): BacktestSummary {
+        if (candles.size < 35) {
+            return BacktestSummary(0, 0, 0, 0.0, initialCapital, 0.0)
+        }
+        val window = 26
+        val step = if (isIntraday) 3 else 4
+        val maxHold = if (isIntraday) 12 else 14
+        var equity = initialCapital
+        var wins = 0
+        var losses = 0
+        var total = 0
+
+        var i = window
+        while (i < candles.size - 3) {
+            val res = analyze(candles.subList(0, i + 1), isIntraday)
+            if (res.score >= 55) {
+                val entryTarget = res.plan.entryHigh
+                val tp1 = res.plan.tp1
+                val sl = res.plan.sl
+                var filled = false
+                var entryPrice = entryTarget
+                var exitPrice: Double? = null
+
+                val endIdx = min(candles.size - 1, i + maxHold)
+                for (j in (i + 1)..endIdx) {
+                    val bar = candles[j]
+                    if (!filled) {
+                        if (bar.low <= entryTarget) {
+                            filled = true
+                            entryPrice = min(bar.open, entryTarget)
+                        }
+                        continue
+                    }
+                    if (bar.low <= sl) {
+                        exitPrice = sl
+                        losses++
+                        break
+                    }
+                    if (bar.high >= tp1) {
+                        exitPrice = tp1
+                        wins++
+                        break
+                    }
+                }
+                if (filled) {
+                    val ex = exitPrice ?: candles[endIdx].close
+                    val netPct = ((ex - entryPrice) / entryPrice) * 100.0 - 0.4
+                    equity += equity * (netPct / 100.0)
+                    total++
+                    i += 2
+                }
+            }
+            i += step
+        }
+        val closed = wins + losses
+        val winRate = if (closed > 0) (wins.toDouble() / closed) * 100.0 else 0.0
+        val retPct = ((equity - initialCapital) / initialCapital) * 100.0
+        return BacktestSummary(total, wins, losses, winRate, equity, retPct)
+    }
 }

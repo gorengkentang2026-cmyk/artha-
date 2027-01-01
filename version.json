@@ -1,11 +1,13 @@
 {
-  "latestVersionCode": 8,
-  "latestVersionName": "1.0.8",
+  "latestVersionCode": 9,
+  "latestVersionName": "1.0.9",
   "downloadUrl": "https://github.com/gorengkentang2026-cmyk/artha-/releases/latest",
   "changelog": [
-    "Fitur pop-up konfirmasi update otomatis saat aplikasi dibuka",
-    "Daftar rincian apa saja yang diperbarui (Changelog)",
-    "Penamaan file APK otomatis Artha-v1.0.x.apk",
-    "Integrasi upload otomatis ke GitHub Releases"
+    "Ikon aplikasi baru ARTHA Saham Analisa",
+    "Pinch-to-zoom 2 jari & harga realtime pada grafik candlestick",
+    "Penjelasan warna garis TP, Entry, Stop Loss & metode analisa",
+    "Fitur Berita Saham BEI & Notifikasi Saham Potensial Naik",
+    "Tab Belajar Saham khusus untuk pemula",
+    "Akun Demo Realtime tersimpan otomatis"
   ]
 }
