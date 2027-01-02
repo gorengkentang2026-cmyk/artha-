@@ -237,21 +237,25 @@ object StockAnalyzer {
         val sl: Double
 
         if (isIntraday) {
-            entryLow = snapToTick(max(s1, currentPrice - atr * 0.65), "down")
-            entryHigh = max(entryLow, snapToTick(min(currentPrice, entryLow + atr * 0.4), "up"))
+            // Scalping: ketat, TP realistis di resistance terdekat, SL maksimal ~2.2%
+            entryLow = snapToTick(max(s1, currentPrice - atr * 0.55), "down")
+            entryHigh = max(entryLow, snapToTick(min(currentPrice, entryLow + atr * 0.35), "up"))
             val mid = snapToTick((entryLow + entryHigh) / 2.0)
+            sl = snapToTick(max(entryLow * 0.978, entryLow - atr * 0.65), "down")
+            val riskUnit = max(tick * 2, mid - sl)
             breakoutEntry = snapToTick(max(r1, currentPrice + tick * 2), "up")
-            tp1 = snapToTick(max(mid * 1.015, mid + atr * 0.9), "up")
-            tp2 = snapToTick(max(tp1 * 1.015, mid + atr * 1.6), "up")
-            sl = snapToTick(min(entryLow - atr * 0.75, entryLow * 0.985), "down")
+            tp1 = snapToTick(max(mid + riskUnit * 1.4, min(r1, mid + atr * 1.1)), "up")
+            tp2 = snapToTick(max(tp1 + tick * 2, mid + riskUnit * 2.2), "up")
         } else {
-            entryLow = snapToTick(max(s2, s1 - atr * 0.4), "down")
-            entryHigh = max(entryLow, snapToTick(min(currentPrice, s1 + atr * 0.35), "up"))
+            // Swing: beli di support kuat, SL disiplin maksimal ~4%, TP1 minimal 1.5x risiko
+            entryLow = snapToTick(max(s2, s1 - atr * 0.35), "down")
+            entryHigh = max(entryLow, snapToTick(min(currentPrice, s1 + atr * 0.3), "up"))
             val mid = snapToTick((entryLow + entryHigh) / 2.0)
+            sl = snapToTick(max(entryLow * 0.96, s1 - atr * 0.85), "down")
+            val riskUnit = max(tick * 3, mid - sl)
             breakoutEntry = snapToTick(r1 + getTickSize(r1), "up")
-            tp1 = snapToTick(max(r1, mid * 1.035), "up")
-            tp2 = snapToTick(max(r2, max(tp1 * 1.035, mid + atr * 2.6)), "up")
-            sl = snapToTick(min(entryLow * 0.97, s2 - atr * 0.5), "down")
+            tp1 = snapToTick(max(mid + riskUnit * 1.5, r1), "up")
+            tp2 = snapToTick(max(tp1 + riskUnit * 0.9, r2), "up")
         }
 
         val entryMid = snapToTick((entryLow + entryHigh) / 2.0)

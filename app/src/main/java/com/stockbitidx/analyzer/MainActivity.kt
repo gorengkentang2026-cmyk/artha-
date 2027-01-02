@@ -88,7 +88,8 @@ data class DemoTradeHistory(
     val price: Double,
     val total: Double,
     val realizedPL: Double = 0.0,
-    val timestamp: String = nowTimestamp()
+    val timestamp: String = nowTimestamp(),
+    val remainingLots: Int = if (side == "BELI") lots else 0
 )
 
 data class ConfirmDialogState(
@@ -181,6 +182,7 @@ fun ArthaApp() {
                     .put("total", tx.total)
                     .put("pl", tx.realizedPL)
                     .put("timestamp", tx.timestamp)
+                    .put("remLots", tx.remainingLots)
             )
         }
         prefs.edit()
@@ -239,7 +241,8 @@ fun ArthaApp() {
                             price = o.getDouble("price"),
                             total = o.getDouble("total"),
                             realizedPL = o.getDouble("pl"),
-                            timestamp = o.optString("timestamp", nowTimestamp())
+                            timestamp = o.optString("timestamp", nowTimestamp()),
+                            remainingLots = o.optInt("remLots", if (o.getString("side") == "BELI") o.getInt("lots") else 0)
                         )
                     )
                 }
@@ -262,11 +265,24 @@ fun ArthaApp() {
         }
     }
 
-    fun processPending(sym: String, curPrice: Double) {
+    fun closeFifoBuyLots(sym: String, soldLots: Int) {
+        var toDeduct = soldLots
+        for (idx in historyList.indices.reversed()) {
+            if (toDeduct <= 0) break
+            val tx = historyList[idx]
+            if (tx.ticker == sym && tx.side == "BELI" && tx.remainingLots > 0) {
+                val take = min(tx.remainingLots, toDeduct)
+                historyList[idx] = tx.copy(remainingLots = tx.remainingLots - take)
+                toDeduct -= take
+            }
+        }
+    }
+
+    fun processPending(sym: String, curPrice: Double, candleHigh: Double = curPrice, candleLow: Double = curPrice) {
         val toRemove = mutableListOf<PendingOrder>()
         var changed = false
         pendingOrders.filter { it.ticker == sym }.forEach { o ->
-            if (o.side == "BELI" && curPrice <= o.price) {
+            if (o.side == "BELI" && (curPrice <= o.price || candleLow <= o.price)) {
                 val ex = holdings[sym]
                 if (ex != null) {
                     val nl = ex.first + o.lots
@@ -274,18 +290,19 @@ fun ArthaApp() {
                 } else {
                     holdings[sym] = o.lots to o.price
                 }
-                historyList.add(0, DemoTradeHistory(ticker = sym, side = "BELI", lots = o.lots, price = o.price, total = o.reservedCash))
+                historyList.add(0, DemoTradeHistory(ticker = sym, side = "BELI", lots = o.lots, price = o.price, total = o.reservedCash, remainingLots = o.lots))
                 toRemove.add(o)
                 changed = true
-            } else if (o.side == "JUAL" && curPrice >= o.price) {
+            } else if (o.side == "JUAL" && (curPrice >= o.price || candleHigh >= o.price)) {
                 val ex = holdings[sym]
                 if (ex != null && ex.first >= o.lots) {
                     val rem = ex.first - o.lots
                     if (rem <= 0) holdings.remove(sym) else holdings[sym] = rem to ex.second
+                    closeFifoBuyLots(sym, o.lots)
                     val net = o.price * o.lots * 100 * (1 - 0.0025)
                     val cost = ex.second * o.lots * 100 * 1.0015
                     demoCash += net
-                    historyList.add(0, DemoTradeHistory(ticker = sym, side = "JUAL", lots = o.lots, price = o.price, total = net, realizedPL = net - cost))
+                    historyList.add(0, DemoTradeHistory(ticker = sym, side = "JUAL", lots = o.lots, price = o.price, total = net, realizedPL = net - cost, remainingLots = 0))
                     changed = true
                 }
                 toRemove.add(o)
@@ -308,7 +325,8 @@ fun ArthaApp() {
             val res = StockAnalyzer.analyze(data, tf.isIntraday)
             analysis = res
             lastPrices[clean] = res.currentPrice
-            processPending(clean, res.currentPrice)
+            val lastBar = data.lastOrNull()
+            processPending(clean, res.currentPrice, lastBar?.high ?: res.currentPrice, lastBar?.low ?: res.currentPrice)
             newsList = NewsService.fetchIdxNews("saham $clean BEI")
         }
     }
@@ -401,9 +419,10 @@ fun ArthaApp() {
         )
     }
 
-    // Login / Google Account Dialog
+    // Login / Google Account & Logout Dialog
     if (showLoginDialog) {
         var emailInput by remember { mutableStateOf(if (loggedInEmail == "Tamu (Lokal)") "" else loggedInEmail) }
+        var loginError by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showLoginDialog = false },
             containerColor = SurfaceDark,
@@ -411,13 +430,17 @@ fun ArthaApp() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Akun aktif: $loggedInEmail", color = GreenPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Hubungkan akun Google di HP Anda agar saldo & riwayat transaksi Demo tersimpan khusus untuk akun Anda.", color = TextMuted, fontSize = 12.sp)
+                    Text("Masuk dengan akun Google atau email agar saldo & riwayat transaksi Demo tersimpan khusus untuk akun Anda.", color = TextMuted, fontSize = 12.sp)
                     Button(
                         onClick = {
-                            val intent = AccountManager.newChooseAccountIntent(
-                                null, null, arrayOf("com.google"), null, null, null, null
-                            )
-                            googleAccountLauncher.launch(intent)
+                            try {
+                                val intent = AccountManager.newChooseAccountIntent(
+                                    null, null, arrayOf("com.google"), null, null, null, null
+                                )
+                                googleAccountLauncher.launch(intent)
+                            } catch (_: Exception) {
+                                loginError = "Pemilih akun Google tidak tersedia di perangkat ini, silakan ketik email Anda di bawah."
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = BlueInfo, contentColor = Color.Black),
                         modifier = Modifier.fillMaxWidth()
@@ -425,25 +448,50 @@ fun ArthaApp() {
 
                     OutlinedTextField(
                         value = emailInput,
-                        onValueChange = { emailInput = it },
-                        label = { Text("Atau ketik Email Google / Username") },
+                        onValueChange = {
+                            emailInput = it
+                            loginError = ""
+                        },
+                        label = { Text("Email Google / Username") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (loginError.isNotBlank()) {
+                        Text(loginError, color = RedDanger, fontSize = 11.sp)
+                    }
+
+                    if (loggedInEmail != "Tamu (Lokal)") {
+                        OutlinedButton(
+                            onClick = {
+                                showLoginDialog = false
+                                confirmDialog = ConfirmDialogState(
+                                    title = "Konfirmasi Log Out",
+                                    message = "Yakin ingin keluar dari akun $loggedInEmail dan kembali ke mode Tamu?"
+                                ) {
+                                    loggedInEmail = "Tamu (Lokal)"
+                                    authPrefs.edit().putString("user_email", "Tamu (Lokal)").apply()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Log Out dari Akun", color = RedDanger, fontWeight = FontWeight.Bold) }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         val cleanEmail = emailInput.trim()
-                        if (cleanEmail.isNotBlank()) {
+                        if (cleanEmail.length < 3) {
+                            loginError = "Masukkan minimal 3 karakter email/username."
+                        } else {
                             loggedInEmail = cleanEmail
                             authPrefs.edit().putString("user_email", cleanEmail).apply()
+                            showLoginDialog = false
                         }
-                        showLoginDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
-                ) { Text("Simpan Akun", fontWeight = FontWeight.Bold) }
+                ) { Text("Masuk / Simpan", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { showLoginDialog = false }) { Text("Tutup", color = TextMuted) }
@@ -517,6 +565,8 @@ fun ArthaApp() {
         modifier = Modifier
             .fillMaxSize()
             .background(BgDark)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(14.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -691,10 +741,11 @@ fun ArthaApp() {
                             if (price <= res.currentPrice) {
                                 val rem = ex.first - lots
                                 if (rem <= 0) holdings.remove(activeTicker) else holdings[activeTicker] = rem to ex.second
+                                closeFifoBuyLots(activeTicker, lots)
                                 val net = price * lots * 100 * (1 - 0.0025)
                                 val cost = ex.second * lots * 100 * 1.0015
                                 demoCash += net
-                                historyList.add(0, DemoTradeHistory(ticker = activeTicker, side = "JUAL", lots = lots, price = price, total = net, realizedPL = net - cost))
+                                historyList.add(0, DemoTradeHistory(ticker = activeTicker, side = "JUAL", lots = lots, price = price, total = net, realizedPL = net - cost, remainingLots = 0))
                                 orderFeedback = "SELESAI! Terjual $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)}."
                             } else {
                                 pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "JUAL", lots, price, avgBuyPrice = ex.second))
@@ -1204,9 +1255,8 @@ fun DemoTradingScreen(
             }
 
             historyList.forEach { tx ->
-                val holding = holdings[tx.ticker]
-                val isRunning = tx.side == "BELI" && holding != null && holding.first > 0
-                val statusText = if (isRunning) "SEDANG BERJALAN" else "SELESAI"
+                val isRunning = tx.side == "BELI" && tx.remainingLots > 0
+                val statusText = if (isRunning) "SEDANG BERJALAN (${tx.remainingLots} Lot)" else "SELESAI"
                 val statusColor = if (isRunning) BlueInfo else GreenPrimary
                 val plInfo = if (tx.side == "JUAL") {
                     " • ${if (tx.realizedPL >= 0) "+" else ""}${StockAnalyzer.formatRp(tx.realizedPL)}"
