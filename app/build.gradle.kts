@@ -19,23 +19,18 @@ android {
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("KEYSTORE_FILE")
-            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "artha1234"
-                keyAlias = System.getenv("KEY_ALIAS") ?: "artha"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: "artha1234"
-            }
+            storeFile = file("artha-signing.p12")
+            storeType = "PKCS12"
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "artha2027"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "artha"
+            keyPassword = System.getenv("KEY_PASSWORD") ?: "artha2027"
         }
     }
 
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            val releaseSigning = signingConfigs.getByName("release")
-            if (releaseSigning.storeFile != null) {
-                signingConfig = releaseSigning
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
