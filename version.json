@@ -1,11 +1,12 @@
 {
-  "latestVersionCode": 24,
-  "latestVersionName": "1.0.24",
+  "latestVersionCode": 26,
+  "latestVersionName": "1.0.26",
   "downloadUrl": "https://github.com/gorengkentang2026-cmyk/artha-/releases/latest",
   "changelog": [
-    "Perbaikan bug Demo: transaksi beli tetap SEDANG BERJALAN sampai order jual menyentuh target harga",
-    "Tanggal & waktu lengkap di riwayat transaksi + tombol Hapus & Batal",
-    "Tombol Reset Saldo & Semua Transaksi",
-    "Ikon aplikasi ARTHA dipotong persegi tengah (center & full)"
+    "Login & hubungkan Akun Google untuk menyimpan riwayat transaksi per akun",
+    "Kursor garis geser (Crosshair) & slider untuk melacak harga candle sebelumnya",
+    "Konfirmasi dialog untuk Reset Saldo, Batal Order, dan Hapus Riwayat",
+    "Tampilan menu Demo lebih rapi dengan ringkasan aset 2x2 & tombol persentase",
+    "Peningkatan akurasi analisa dengan MACD, EMA 9/21, dan Konfirmasi Volume"
   ]
 }

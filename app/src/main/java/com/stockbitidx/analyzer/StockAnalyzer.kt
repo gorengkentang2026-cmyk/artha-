@@ -38,6 +38,8 @@ data class AnalysisResult(
     val changePct: Double,
     val tickSize: Double,
     val rsi: Double,
+    val macdHist: Double,
+    val volumeRatio: Double,
     val sma20: List<Double?>,
     val score: Int,
     val verdict: String,
@@ -83,6 +85,32 @@ object StockAnalyzer {
         return out
     }
 
+    fun calcEMA(values: List<Double>, period: Int): List<Double?> {
+        val out = MutableList<Double?>(values.size) { null }
+        if (values.size < period) return out
+        val k = 2.0 / (period + 1)
+        var ema = values.take(period).average()
+        out[period - 1] = ema
+        for (i in period until values.size) {
+            ema = values[i] * k + ema * (1.0 - k)
+            out[i] = ema
+        }
+        return out
+    }
+
+    fun calcMACDHistogram(closes: List<Double>): Double {
+        val ema12 = calcEMA(closes, 12)
+        val ema26 = calcEMA(closes, 26)
+        val macdLine = closes.indices.mapNotNull { i ->
+            val f = ema12[i]
+            val s = ema26[i]
+            if (f != null && s != null) f - s else null
+        }
+        if (macdLine.size < 9) return 0.0
+        val signal = calcEMA(macdLine, 9).lastOrNull() ?: 0.0
+        return macdLine.last() - signal
+    }
+
     fun calcRSI(closes: List<Double>, period: Int = 14): Double {
         if (closes.size <= period) return 50.0
         var gains = 0.0
@@ -115,6 +143,22 @@ object StockAnalyzer {
         return tr.takeLast(min(period, tr.size)).average()
     }
 
+    private fun findSwingSupportResistance(candles: List<Candle>, currentPrice: Double): Pair<List<Double>, List<Double>> {
+        val slice = candles.takeLast(min(candles.size, 45))
+        val supports = mutableListOf<Double>()
+        val resistances = mutableListOf<Double>()
+        for (i in 2 until slice.size - 2) {
+            val c = slice[i]
+            if (c.low <= slice[i - 1].low && c.low <= slice[i - 2].low && c.low <= slice[i + 1].low && c.low <= slice[i + 2].low) {
+                if (c.low < currentPrice) supports.add(snapToTick(c.low, "down"))
+            }
+            if (c.high >= slice[i - 1].high && c.high >= slice[i - 2].high && c.high >= slice[i + 1].high && c.high >= slice[i + 2].high) {
+                if (c.high > currentPrice) resistances.add(snapToTick(c.high, "up"))
+            }
+        }
+        return supports.distinct().sortedDescending() to resistances.distinct().sorted()
+    }
+
     fun analyze(candles: List<Candle>, isIntraday: Boolean): AnalysisResult {
         require(candles.size >= 25) { "Minimal 25 candle dibutuhkan." }
         val closes = candles.map { it.close }
@@ -127,26 +171,54 @@ object StockAnalyzer {
 
         val sma20List = calcSMA(closes, 20)
         val sma50List = calcSMA(closes, min(50, closes.size - 1))
+        val ema9 = calcEMA(closes, 9).lastOrNull() ?: currentPrice
+        val ema21 = calcEMA(closes, 21).lastOrNull() ?: ema9
         val lastSma20 = sma20List.last() ?: currentPrice
         val lastSma50 = sma50List.last() ?: lastSma20
         val rsi = calcRSI(closes, 14)
+        val macdHist = calcMACDHistogram(closes)
         val atr = calcATR(candles, 14)
 
-        val pivot = (prev.high + prev.low + prev.close) / 3.0
-        val s1 = snapToTick(2 * pivot - prev.high, "down")
-        val s2 = snapToTick(pivot - (prev.high - prev.low), "down")
-        val r1 = snapToTick(2 * pivot - prev.low, "up")
-        val r2 = snapToTick(pivot + (prev.high - prev.low), "up")
+        val avgVol = candles.takeLast(20).map { it.volume.toDouble() }.average().coerceAtLeast(1.0)
+        val volumeRatio = last.volume.toDouble() / avgVol
 
+        val pivot = (prev.high + prev.low + prev.close) / 3.0
+        val pS1 = snapToTick(2 * pivot - prev.high, "down")
+        val pS2 = snapToTick(pivot - (prev.high - prev.low), "down")
+        val pR1 = snapToTick(2 * pivot - prev.low, "up")
+        val pR2 = snapToTick(pivot + (prev.high - prev.low), "up")
+
+        val (swingSups, swingRess) = findSwingSupportResistance(candles, currentPrice)
+        val s1 = (swingSups + pS1).filter { it < currentPrice }.maxOrNull() ?: snapToTick(currentPrice - atr * 1.1, "down")
+        val s2 = (swingSups + pS2).filter { it < s1 * 0.985 }.maxOrNull() ?: snapToTick(s1 - atr * 1.2, "down")
+        val r1 = (swingRess + pR1).filter { it > currentPrice }.minOrNull() ?: snapToTick(currentPrice + atr * 1.3, "up")
+        val r2 = (swingRess + pR2).filter { it > r1 * 1.015 }.minOrNull() ?: snapToTick(r1 + atr * 1.5, "up")
+
+        // Multi-factor scoring: Trend + Momentum (MACD) + RSI + Volume Confirmation + Support Proximity
         var score = 50
-        if (currentPrice > lastSma20) score += 12 else score -= 10
-        if (lastSma20 > lastSma50) score += 10 else score -= 8
+        if (isIntraday) {
+            if (ema9 > ema21) score += 12 else score -= 10
+        } else {
+            if (currentPrice > lastSma20) score += 10 else score -= 9
+            if (lastSma20 > lastSma50) score += 10 else score -= 8
+        }
+
+        if (macdHist > 0) score += 10 else score -= 8
+
         when {
-            rsi <= 32 -> score += 15
-            rsi >= 70 -> score -= 15
-            rsi >= 50 -> score += 8
+            rsi <= 32 -> score += 14
+            rsi >= 70 -> score -= 14
+            rsi >= 50 -> score += 7
             else -> score -= 4
         }
+
+        // Volume spike confirmation
+        if (volumeRatio >= 1.25 && change >= 0) score += 8
+        else if (volumeRatio >= 1.25 && change < 0) score -= 6
+
+        val distSupportPct = ((currentPrice - s1) / currentPrice) * 100.0
+        if (distSupportPct <= 2.2) score += 6
+
         score = score.coerceIn(5, 95)
 
         val verdict = when {
@@ -192,6 +264,8 @@ object StockAnalyzer {
             changePct = changePct,
             tickSize = tick,
             rsi = rsi,
+            macdHist = macdHist,
+            volumeRatio = volumeRatio,
             sma20 = sma20List,
             score = score,
             verdict = verdict,
@@ -236,7 +310,7 @@ object StockAnalyzer {
         var i = window
         while (i < candles.size - 3) {
             val res = analyze(candles.subList(0, i + 1), isIntraday)
-            if (res.score >= 55) {
+            if (res.score >= 58) {
                 val entryTarget = res.plan.entryHigh
                 val tp1 = res.plan.tp1
                 val sl = res.plan.sl

@@ -1,5 +1,6 @@
 package com.stockbitidx.analyzer
 
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -10,10 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -87,6 +91,12 @@ data class DemoTradeHistory(
     val timestamp: String = nowTimestamp()
 )
 
+data class ConfirmDialogState(
+    val title: String,
+    val message: String,
+    val onConfirm: () -> Unit
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,7 +112,16 @@ class MainActivity : ComponentActivity() {
 fun ArthaApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("artha_demo_prefs", Context.MODE_PRIVATE) }
+    val authPrefs = remember { context.getSharedPreferences("artha_auth_prefs", Context.MODE_PRIVATE) }
+
+    // User Login / Google Account state
+    var loggedInEmail by remember { mutableStateOf(authPrefs.getString("user_email", "Tamu (Lokal)") ?: "Tamu (Lokal)") }
+    var showLoginDialog by remember { mutableStateOf(false) }
+
+    val userKey = remember(loggedInEmail) {
+        "artha_user_" + loggedInEmail.lowercase().replace(Regex("[^a-z0-9]"), "_")
+    }
+    val prefs = remember(userKey) { context.getSharedPreferences(userKey, Context.MODE_PRIVATE) }
 
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Analisa, 1=Demo, 2=Berita, 3=Belajar
@@ -114,17 +133,18 @@ fun ArthaApp() {
     var isLiveSource by remember { mutableStateOf(false) }
     var liveTickOn by remember { mutableStateOf(true) }
 
-    // Pinch-to-zoom & pan state
     var zoomCount by remember { mutableIntStateOf(38) }
     var panOffset by remember { mutableIntStateOf(0) }
 
-    // News & Hot Stock Alert state
     var newsList by remember { mutableStateOf<List<StockNewsItem>>(emptyList()) }
     var hotAlerts by remember { mutableStateOf<List<HotStockAlert>>(emptyList()) }
     var showHotPopup by remember { mutableStateOf<HotStockAlert?>(null) }
 
-    // Demo Account State (Persisted in SharedPreferences)
-    var demoCash by remember { mutableDoubleStateOf(prefs.getFloat("cash", 10_000_000f).toDouble()) }
+    // Confirmation Dialog State
+    var confirmDialog by remember { mutableStateOf<ConfirmDialogState?>(null) }
+
+    // Demo Account State (Loaded per logged-in user)
+    var demoCash by remember { mutableDoubleStateOf(10_000_000.0) }
     val holdings = remember { mutableStateMapOf<String, Pair<Int, Double>>() }
     val lastPrices = remember { mutableStateMapOf<String, Double>() }
     val pendingOrders = remember { mutableStateListOf<PendingOrder>() }
@@ -171,7 +191,12 @@ fun ArthaApp() {
             .apply()
     }
 
-    LaunchedEffect(Unit) {
+    // Reload user data whenever userKey (Google account) changes
+    LaunchedEffect(userKey) {
+        demoCash = prefs.getFloat("cash", 10_000_000f).toDouble()
+        holdings.clear()
+        pendingOrders.clear()
+        historyList.clear()
         try {
             val hStr = prefs.getString("holdings", null)
             if (hStr != null) {
@@ -220,6 +245,20 @@ fun ArthaApp() {
                 }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    // Google Account Picker Launcher
+    val googleAccountLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!accountName.isNullOrBlank()) {
+                loggedInEmail = accountName
+                authPrefs.edit().putString("user_email", accountName).apply()
+                showLoginDialog = false
+            }
         }
     }
 
@@ -274,11 +313,8 @@ fun ArthaApp() {
         }
     }
 
-    // Initial load: Stock + Update Check + Hot Stock Scan + News
     LaunchedEffect(Unit) {
         loadStock("BBCA", Timeframe.D1)
-
-        // Check APK Update
         try {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
             val currentCode = if (Build.VERSION.SDK_INT >= 28) {
@@ -290,8 +326,6 @@ fun ArthaApp() {
             availableUpdate = UpdateChecker.checkForUpdate(currentCode)
         } catch (_: Exception) {
         }
-
-        // Scan hot stocks & notify user if strong buy candidate found
         val alerts = NewsService.scanHotStocks(listOf("BBCA", "BBRI", "BMRI", "TLKM", "ASII", "AMMN"))
         hotAlerts = alerts
         if (alerts.isNotEmpty()) {
@@ -299,7 +333,6 @@ fun ArthaApp() {
         }
     }
 
-    // Periodic News, Hot Stock & App Update Check every 2 minutes
     LaunchedEffect(Unit) {
         while (true) {
             delay(120_000L)
@@ -321,7 +354,6 @@ fun ArthaApp() {
         }
     }
 
-    // Live Tick 1s movement
     LaunchedEffect(liveTickOn, activeTicker, timeframe) {
         while (liveTickOn) {
             delay(1000L)
@@ -346,6 +378,79 @@ fun ArthaApp() {
         }
     }
 
+    // Confirmation AlertDialog (Reset, Batal, Hapus)
+    val cDlg = confirmDialog
+    if (cDlg != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDialog = null },
+            containerColor = SurfaceDark,
+            title = { Text(cDlg.title, color = GoldWarn, fontWeight = FontWeight.Bold) },
+            text = { Text(cDlg.message, color = TextPrimary, fontSize = 14.sp) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cDlg.onConfirm()
+                        confirmDialog = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RedDanger, contentColor = Color.White)
+                ) { Text("Ya, Lanjutkan", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDialog = null }) { Text("Batal", color = TextMuted) }
+            }
+        )
+    }
+
+    // Login / Google Account Dialog
+    if (showLoginDialog) {
+        var emailInput by remember { mutableStateOf(if (loggedInEmail == "Tamu (Lokal)") "" else loggedInEmail) }
+        AlertDialog(
+            onDismissRequest = { showLoginDialog = false },
+            containerColor = SurfaceDark,
+            title = { Text("Akun & Sinkronisasi Riwayat", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Akun aktif: $loggedInEmail", color = GreenPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Hubungkan akun Google di HP Anda agar saldo & riwayat transaksi Demo tersimpan khusus untuk akun Anda.", color = TextMuted, fontSize = 12.sp)
+                    Button(
+                        onClick = {
+                            val intent = AccountManager.newChooseAccountIntent(
+                                null, null, arrayOf("com.google"), null, null, null, null
+                            )
+                            googleAccountLauncher.launch(intent)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BlueInfo, contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Pilih Akun Google dari HP", fontWeight = FontWeight.Bold) }
+
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        label = { Text("Atau ketik Email Google / Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleanEmail = emailInput.trim()
+                        if (cleanEmail.isNotBlank()) {
+                            loggedInEmail = cleanEmail
+                            authPrefs.edit().putString("user_email", cleanEmail).apply()
+                        }
+                        showLoginDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenPrimary, contentColor = Color.Black)
+                ) { Text("Simpan Akun", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoginDialog = false }) { Text("Tutup", color = TextMuted) }
+            }
+        )
+    }
+
     // Pop-up Update Aplikasi
     val updateInfo = availableUpdate
     if (updateInfo != null) {
@@ -353,11 +458,7 @@ fun ArthaApp() {
             onDismissRequest = { availableUpdate = null },
             containerColor = SurfaceDark,
             title = {
-                Text(
-                    "Update Artha Tersedia (v${updateInfo.versionName})",
-                    color = GreenPrimary,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Update Artha Tersedia (v${updateInfo.versionName})", color = GreenPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -384,21 +485,14 @@ fun ArthaApp() {
 
     // Pop-up Notifikasi Saham Berpotensi Naik
     val hotItem = showHotPopup
-    if (hotItem != null && updateInfo == null) {
+    if (hotItem != null && updateInfo == null && !showLoginDialog) {
         AlertDialog(
             onDismissRequest = { showHotPopup = null },
             containerColor = SurfaceDark,
-            title = {
-                Text("Info Saham Potensial Naik!", color = GoldWarn, fontWeight = FontWeight.Bold)
-            },
+            title = { Text("Info Saham Potensial Naik!", color = GoldWarn, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "${hotItem.ticker}.JK (${StockAnalyzer.formatRp(hotItem.price)})",
-                        color = TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("${hotItem.ticker}.JK (${StockAnalyzer.formatRp(hotItem.price)})", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("Sinyal: ${hotItem.verdict} (Skor ${hotItem.score}/100)", color = GreenPrimary)
                     Text(hotItem.reason, color = TextMuted, fontSize = 13.sp)
                 }
@@ -427,21 +521,32 @@ fun ArthaApp() {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
+        // Header with Account Button + Live Tick
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text("Artha • Saham Analisa", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("Panduan Cerdas Saham BEI untuk Pemula", color = TextMuted, fontSize = 12.sp)
+                Text(
+                    "Akun: $loggedInEmail",
+                    color = BlueInfo,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { showLoginDialog = true }
+                )
             }
-            FilterChip(
-                selected = liveTickOn,
-                onClick = { liveTickOn = !liveTickOn },
-                label = { Text(if (liveTickOn) "● Live" else "Live Off") }
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AssistChip(
+                    onClick = { showLoginDialog = true },
+                    label = { Text("Akun", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = liveTickOn,
+                    onClick = { liveTickOn = !liveTickOn },
+                    label = { Text(if (liveTickOn) "● Live" else "Off", fontSize = 11.sp) }
+                )
+            }
         }
 
         // 4 Main Navigation Tabs
@@ -458,7 +563,6 @@ fun ArthaApp() {
             }
         }
 
-        // Search & Watchlist (shown on Analisa & Demo)
         if (selectedTab == 0 || selectedTab == 1) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -490,7 +594,6 @@ fun ArthaApp() {
         val res = analysis
         when (selectedTab) {
             0 -> if (res != null) {
-                // Summary Card
                 Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("$activeTicker.JK • ${if (isLiveSource) "Live Data" else "Simulasi"}", color = TextMuted, fontSize = 12.sp)
@@ -511,12 +614,10 @@ fun ArthaApp() {
                     }
                 }
 
-                // 3 Clear Decision Boxes
                 ActionBox("1. AREA BELI (ENTRY)", "${StockAnalyzer.formatRp(res.plan.entryLow)} – ${StockAnalyzer.formatRp(res.plan.entryHigh)}", BlueInfo)
                 ActionBox("2. TARGET JUAL (TP 1 / TP 2)", "${StockAnalyzer.formatRp(res.plan.tp1)} (+${"%.1f".format(res.plan.tp1Pct)}%) | ${StockAnalyzer.formatRp(res.plan.tp2)}", GreenPrimary)
                 ActionBox("3. BATAS RUGI (STOP LOSS)", "${StockAnalyzer.formatRp(res.plan.sl)} (${"%.1f".format(res.plan.slPct)}%)", RedDanger)
 
-                // Timeframe Bar
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -532,7 +633,6 @@ fun ArthaApp() {
                     AssistChip(onClick = { zoomCount = min(65, zoomCount + 10) }, label = { Text("-") })
                 }
 
-                // Zoomable Candlestick with Realtime Price Tag, Dates, MA20, Volume & Landscape toggle
                 CandlestickChart(
                     candles = candles,
                     sma20 = res.sma20,
@@ -544,7 +644,6 @@ fun ArthaApp() {
                     onPanChange = { delta -> panOffset = (panOffset + delta).coerceIn(0, max(0, candles.size - zoomCount)) }
                 )
 
-                // Detailed Explanation of Line Colors & Analysis Method (Requirement #9)
                 ChartExplanationCard(res)
             }
 
@@ -577,7 +676,7 @@ fun ArthaApp() {
                                 orderFeedback = "Berhasil BELI $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (SEDANG BERJALAN)."
                             } else {
                                 pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "BELI", lots, price, reservedCash = cost))
-                                orderFeedback = "Antri BELI $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (MENUNGGU harga turun)."
+                                orderFeedback = "Antri BELI $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (MENUNGGU)."
                             }
                             saveDemoState()
                         } else {
@@ -598,9 +697,8 @@ fun ArthaApp() {
                                 historyList.add(0, DemoTradeHistory(ticker = activeTicker, side = "JUAL", lots = lots, price = price, total = net, realizedPL = net - cost))
                                 orderFeedback = "SELESAI! Terjual $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)}."
                             } else {
-                                // Tetap biarkan di holdings sampai harga realtime menyentuh target jual!
                                 pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "JUAL", lots, price, avgBuyPrice = ex.second))
-                                orderFeedback = "Antri JUAL $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (MENUNGGU harga mencapai target)."
+                                orderFeedback = "Antri JUAL $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (MENUNGGU)."
                             }
                             saveDemoState()
                         } else {
@@ -608,23 +706,48 @@ fun ArthaApp() {
                         }
                     },
                     onCancelPending = { order ->
-                        if (pendingOrders.remove(order)) {
-                            if (order.side == "BELI") demoCash += order.reservedCash
-                            orderFeedback = "Order ${order.side} ${order.ticker} dibatalkan."
-                            saveDemoState()
+                        confirmDialog = ConfirmDialogState(
+                            title = "Konfirmasi Batal Order",
+                            message = "Yakin ingin membatalkan order ${order.side} ${order.lots} Lot ${order.ticker} di ${StockAnalyzer.formatRp(order.price)}?"
+                        ) {
+                            if (pendingOrders.remove(order)) {
+                                if (order.side == "BELI") demoCash += order.reservedCash
+                                orderFeedback = "Order ${order.side} ${order.ticker} dibatalkan."
+                                saveDemoState()
+                            }
                         }
                     },
                     onDeleteHistory = { tx ->
-                        historyList.remove(tx)
-                        saveDemoState()
+                        confirmDialog = ConfirmDialogState(
+                            title = "Konfirmasi Hapus Riwayat",
+                            message = "Yakin ingin menghapus riwayat ${tx.ticker} ${tx.side} (${tx.timestamp})?"
+                        ) {
+                            historyList.remove(tx)
+                            saveDemoState()
+                        }
+                    },
+                    onClearAllHistory = {
+                        confirmDialog = ConfirmDialogState(
+                            title = "Hapus Semua Riwayat",
+                            message = "Yakin ingin menghapus seluruh riwayat transaksi Anda? Saldo dan saham yang sedang dipegang tetap aman."
+                        ) {
+                            historyList.clear()
+                            orderFeedback = "Semua riwayat transaksi berhasil dihapus."
+                            saveDemoState()
+                        }
                     },
                     onReset = {
-                        demoCash = 10_000_000.0
-                        holdings.clear()
-                        pendingOrders.clear()
-                        historyList.clear()
-                        orderFeedback = "Saldo di-reset ke Rp 10.000.000 & semua transaksi dihapus."
-                        saveDemoState()
+                        confirmDialog = ConfirmDialogState(
+                            title = "Reset Saldo & Semua Transaksi",
+                            message = "Saldo akan dikembalikan ke Rp 10.000.000, dan seluruh portofolio, order antri, serta riwayat akan dihapus. Lanjutkan?"
+                        ) {
+                            demoCash = 10_000_000.0
+                            holdings.clear()
+                            pendingOrders.clear()
+                            historyList.clear()
+                            orderFeedback = "Saldo di-reset ke Rp 10.000.000 & semua transaksi dihapus."
+                            saveDemoState()
+                        }
                     }
                 )
             }
@@ -681,22 +804,21 @@ fun CandlestickChart(
     val visible = candles.subList(startIdx, endIdx)
     val visibleSma = if (sma20.size == total) sma20.subList(startIdx, endIdx) else emptyList()
 
+    var cursorMode by remember { mutableStateOf(false) }
     var selectedIdx by remember(startIdx, endIdx) { mutableIntStateOf(visible.lastIndex) }
     val inspected = visible.getOrElse(selectedIdx) { visible.last() }
 
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Header + Rotate Portrait/Landscape button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "Cubit 2 jari (zoom) • Ketuk candle (detail) • Geser (histori)",
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.weight(1f)
+                FilterChip(
+                    selected = cursorMode,
+                    onClick = { cursorMode = !cursorMode },
+                    label = { Text(if (cursorMode) "Kursor: AKTIF (Geser)" else "Kursor Garis", fontSize = 11.sp) }
                 )
                 AssistChip(
                     onClick = {
@@ -710,7 +832,7 @@ fun CandlestickChart(
                 )
             }
 
-            // Detailed OHLCV + Date Banner for tapped candle
+            // Detailed OHLCV + Date Banner
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -738,12 +860,21 @@ fun CandlestickChart(
                             selectedIdx = idx
                         }
                     }
-                    .pointerInput(total) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            if (zoom > 1.03f) onZoomChange(-2)
-                            else if (zoom < 0.97f) onZoomChange(2)
-                            if (pan.x > 18f) onPanChange(1)
-                            else if (pan.x < -18f) onPanChange(-1)
+                    .pointerInput(total, cursorMode, visible.size) {
+                        if (cursorMode) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                val chartW = max(100f, size.width - 140f)
+                                val idx = ((change.position.x / chartW) * visible.size).toInt().coerceIn(0, visible.lastIndex)
+                                selectedIdx = idx
+                            }
+                        } else {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                if (zoom > 1.03f) onZoomChange(-2)
+                                else if (zoom < 0.97f) onZoomChange(2)
+                                if (pan.x > 18f) onPanChange(1)
+                                else if (pan.x < -18f) onPanChange(-1)
+                            }
                         }
                     }
             ) {
@@ -759,7 +890,6 @@ fun CandlestickChart(
                 val range = max(1.0, maxP - minP)
                 val yOf = { p: Double -> ((maxP - p) / range * priceH).toFloat() }
 
-                // Gridlines (Horizontal)
                 val gridColor = Color(0xFF1F2B38)
                 for (g in 0..4) {
                     val gy = (priceH / 4f) * g
@@ -778,11 +908,6 @@ fun CandlestickChart(
                 val cw = max(5f, stepX * 0.62f)
                 val maxVol = max(1L, visible.maxOf { it.volume }).toFloat()
 
-                // Highlight selected candle vertical crosshair
-                val selX = selectedIdx * stepX + stepX / 2f
-                drawLine(Color(0x44FFFFFF), Offset(selX, 0f), Offset(selX, priceH + volH), strokeWidth = 1.5f)
-
-                // Candlesticks + Volume Bars
                 visible.forEachIndexed { i, c ->
                     val cx = i * stepX + stepX / 2f
                     val col = if (c.close >= c.open) GreenPrimary else RedDanger
@@ -791,7 +916,6 @@ fun CandlestickChart(
                     val bot = yOf(min(c.open, c.close))
                     drawRect(col, topLeft = Offset(cx - cw / 2f, top), size = Size(cw, max(3f, bot - top)))
 
-                    // Volume bar
                     val barH = (c.volume / maxVol) * volH
                     drawRect(
                         col.copy(alpha = 0.38f),
@@ -800,7 +924,6 @@ fun CandlestickChart(
                     )
                 }
 
-                // MA20 Line
                 if (visibleSma.size == visible.size) {
                     val maPath = Path()
                     var started = false
@@ -821,7 +944,13 @@ fun CandlestickChart(
                     }
                 }
 
-                // Bottom X-Axis Date Labels (Tanggal)
+                // Crosshair Vertical + Horizontal Tracking Line on selected candle
+                val selX = selectedIdx * stepX + stepX / 2f
+                val selY = yOf(inspected.close)
+                drawLine(Color(0xAAFFFFFF), Offset(selX, 0f), Offset(selX, priceH + volH), strokeWidth = 2f)
+                drawLine(Color(0x77FFFFFF), Offset(0f, selY), Offset(chartW, selY), strokeWidth = 1.5f, pathEffect = dash)
+                drawCircle(Color.White, radius = 6f, center = Offset(selX, selY))
+
                 val datePaint = Paint().apply {
                     isAntiAlias = true
                     textSize = 23f
@@ -832,15 +961,9 @@ fun CandlestickChart(
                 for (k in 0..labelCount) {
                     val idx = min(visible.lastIndex, (k.toFloat() / labelCount * visible.lastIndex).roundToInt())
                     val lx = (idx * stepX + stepX / 2f).coerceIn(45f, chartW - 45f)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        visible[idx].date.take(10),
-                        lx,
-                        size.height - 8f,
-                        datePaint
-                    )
+                    drawContext.canvas.nativeCanvas.drawText(visible[idx].date.take(10), lx, size.height - 8f, datePaint)
                 }
 
-                // Price labels on right axis + Realtime Price Tag
                 val paint = Paint().apply {
                     isAntiAlias = true
                     textSize = 25f
@@ -857,6 +980,16 @@ fun CandlestickChart(
                 drawTag(yOf(plan.sl), "SL ${plan.sl.roundToInt()}", android.graphics.Color.parseColor("#F05252"), android.graphics.Color.WHITE)
                 drawTag(curY, "NOW ${currentPrice.roundToInt()}", android.graphics.Color.parseColor("#F59E0B"), android.graphics.Color.BLACK)
             }
+
+            // Smooth Scrubber Slider to track previous candles easily
+            if (visible.size > 1) {
+                Slider(
+                    value = selectedIdx.toFloat(),
+                    onValueChange = { selectedIdx = it.roundToInt().coerceIn(0, visible.lastIndex) },
+                    valueRange = 0f..visible.lastIndex.toFloat(),
+                    colors = SliderDefaults.colors(thumbColor = BlueInfo, activeTrackColor = BlueInfo)
+                )
+            }
         }
     }
 }
@@ -867,17 +1000,18 @@ fun ChartExplanationCard(res: AnalysisResult) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Penjelasan Warna Garis & Metode Analisa", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
 
-            Text("• Garis BIRU (BELI / Entry): Area beli aman di sekitar Support (${StockAnalyzer.formatRp(res.plan.entryMid)}). Dihitung dari titik terendah (Swing Low / Pivot S1) agar tidak membeli di harga pucuk.", color = BlueInfo, fontSize = 13.sp)
-            Text("• Garis HIJAU (TP / Target Jual): Area ambil untung (${StockAnalyzer.formatRp(res.plan.tp1)}). Dihitung dari batas atas (Resistance / Pivot R1) sebelum harga berisiko berbalik turun.", color = GreenPrimary, fontSize = 13.sp)
-            Text("• Garis MERAH (SL / Stop Loss): Batas rugi maksimal (${StockAnalyzer.formatRp(res.plan.sl)}). Ditempatkan di bawah Support + jarak volatilitas ATR agar modal terlindungi jika tren batal naik.", color = RedDanger, fontSize = 13.sp)
-            Text("• Garis KUNING (NOW / Harga Realtime): Menunjukkan harga transaksi saat ini yang bergerak langsung mengikuti candle.", color = GoldWarn, fontSize = 13.sp)
+            Text("• Garis BIRU (BELI / Entry): Area beli aman di sekitar Support (${StockAnalyzer.formatRp(res.plan.entryMid)}).", color = BlueInfo, fontSize = 13.sp)
+            Text("• Garis HIJAU (TP / Target Jual): Area ambil untung (${StockAnalyzer.formatRp(res.plan.tp1)}) di Resistance.", color = GreenPrimary, fontSize = 13.sp)
+            Text("• Garis MERAH (SL / Stop Loss): Batas rugi maksimal (${StockAnalyzer.formatRp(res.plan.sl)}) di bawah Support + ATR.", color = RedDanger, fontSize = 13.sp)
+            Text("• Garis KUNING (NOW / Realtime): Harga pasar saat ini yang bergerak langsung.", color = GoldWarn, fontSize = 13.sp)
 
             HorizontalDivider(color = Surface2Dark)
-            Text("Metode Analisa yang Digunakan:", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Indikator Keakuratan Multi-Faktor:", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Text(
-                "1. Moving Average (SMA 20 & SMA 50): Membaca arah tren naik atau turun.\n" +
-                    "2. RSI (14) — Saat ini ${"%.1f".format(res.rsi)}: Mengukur apakah harga sudah terlalu mahal (>70) atau murah (<32).\n" +
-                    "3. ATR (14) & Classic Pivot Points: Menentukan jarak aman TP dan Stop Loss sesuai fraksi harga resmi BEI (Rp ${res.tickSize.toInt()}).",
+                "1. Tren: SMA 20/50 & EMA 9/21\n" +
+                    "2. Momentum MACD Histogram: ${if (res.macdHist >= 0) "+" else ""}${"%.2f".format(res.macdHist)}\n" +
+                    "3. RSI (14): ${"%.1f".format(res.rsi)} • Konfirmasi Volume: ${"%.2f".format(res.volumeRatio)}x rata-rata\n" +
+                    "4. Swing Support/Resistance + Classic Pivot + Fraksi BEI (Rp ${res.tickSize.toInt()})",
                 color = TextMuted,
                 fontSize = 12.sp
             )
@@ -901,26 +1035,55 @@ fun DemoTradingScreen(
     onSell: (Int, Double) -> Unit,
     onCancelPending: (PendingOrder) -> Unit,
     onDeleteHistory: (DemoTradeHistory) -> Unit,
+    onClearAllHistory: () -> Unit,
     onReset: () -> Unit
 ) {
     var priceText by remember(activeTicker) { mutableStateOf(currentPrice.toInt().toString()) }
     var lotsText by remember { mutableStateOf("5") }
     val backtest = remember(candles, isIntraday) { StockAnalyzer.runBacktest(candles, isIntraday) }
 
-    // Demo Accuracy Card (Backtest)
+    // Calculate Portfolio Summary
+    var portfolioValue = 0.0
+    var costBasis = 0.0
+    holdings.forEach { (sym, pair) ->
+        val mkt = lastPrices[sym] ?: pair.second
+        portfolioValue += pair.first * 100 * mkt
+        costBasis += pair.first * 100 * pair.second
+    }
+    val floatingPL = portfolioValue - costBasis
+    val totalAssets = demoCash + portfolioValue
+
+    // 1. Clean 2x2 Account Summary Grid
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        MetricBox("Kas Tersedia", StockAnalyzer.formatRp(demoCash), GreenPrimary, Modifier.weight(1f))
+        MetricBox("Total Aset", StockAnalyzer.formatRp(totalAssets), TextPrimary, Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        MetricBox("Nilai Saham", StockAnalyzer.formatRp(portfolioValue), BlueInfo, Modifier.weight(1f))
+        MetricBox(
+            "Floating P/L",
+            "${if (floatingPL >= 0) "+" else ""}${StockAnalyzer.formatRp(floatingPL)}",
+            if (floatingPL >= 0) GreenPrimary else RedDanger,
+            Modifier.weight(1f)
+        )
+    }
+
+    // 2. Uji Akurasi Sinyal
     Card(colors = CardDefaults.cardColors(containerColor = Surface2Dark), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Uji Keakuratan Analisa ($activeTicker.JK)", color = GoldWarn, fontWeight = FontWeight.Bold)
-            Text("Win Rate Historis: ${"%.1f".format(backtest.winRate)}% (${backtest.wins} Menang • ${backtest.losses} Kalah)", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-            Text("Simulasi Saldo Uji: ${StockAnalyzer.formatRp(backtest.finalEquity)} (${if (backtest.totalReturnPct >= 0) "+" else ""}${"%.2f".format(backtest.totalReturnPct)}%)", color = if (backtest.totalReturnPct >= 0) GreenPrimary else RedDanger, fontSize = 13.sp)
+            Text("Akurasi Sinyal Artha ($activeTicker.JK)", color = GoldWarn, fontWeight = FontWeight.Bold)
+            Text("Win Rate: ${"%.1f".format(backtest.winRate)}% (${backtest.wins} Menang • ${backtest.losses} Kalah)", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("Hasil Uji Modal Rp 10 Juta: ${StockAnalyzer.formatRp(backtest.finalEquity)} (${if (backtest.totalReturnPct >= 0) "+" else ""}${"%.2f".format(backtest.totalReturnPct)}%)", color = if (backtest.totalReturnPct >= 0) GreenPrimary else RedDanger, fontSize = 12.sp)
         }
     }
 
-    // User Paper Trading Card
+    // 3. Clean Order Form
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Saldo Kas Demo Anda: ${StockAnalyzer.formatRp(demoCash)}", color = GreenPrimary, fontWeight = FontWeight.Bold)
-            Text("Harga Realtime $activeTicker.JK: ${StockAnalyzer.formatRp(currentPrice)}", color = TextMuted, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Order $activeTicker.JK", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Pasar: ${StockAnalyzer.formatRp(currentPrice)}", color = GoldWarn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = priceText,
@@ -935,6 +1098,24 @@ fun DemoTradingScreen(
                     label = { Text("Lot") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(25, 50, 100).forEach { pct ->
+                    AssistChip(
+                        onClick = {
+                            val p = priceText.toDoubleOrNull() ?: currentPrice
+                            if (p > 0) {
+                                val maxLots = ((demoCash * pct / 100.0) / (p * 100.0 * 1.0015)).toInt().coerceAtLeast(1)
+                                lotsText = maxLots.toString()
+                            }
+                        },
+                        label = { Text("$pct%", fontSize = 11.sp) }
+                    )
+                }
+                AssistChip(
+                    onClick = { priceText = currentPrice.toInt().toString() },
+                    label = { Text("Harga Pasar", fontSize = 11.sp) }
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -964,28 +1145,46 @@ fun DemoTradingScreen(
         }
     }
 
-    // Holdings
+    // 4. Portofolio Aktif
     if (holdings.isNotEmpty()) {
         Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Portofolio Anda", color = TextPrimary, fontWeight = FontWeight.Bold)
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Portofolio Saham Anda", color = TextPrimary, fontWeight = FontWeight.Bold)
                 holdings.forEach { (sym, pair) ->
                     val mkt = lastPrices[sym] ?: pair.second
                     val pl = pair.first * 100 * (mkt - pair.second)
-                    Text(
-                        "• $sym: ${pair.first} Lot @ Avg ${StockAnalyzer.formatRp(pair.second)} | Floating: ${if (pl >= 0) "+" else ""}${StockAnalyzer.formatRp(pl)}",
-                        color = if (pl >= 0) GreenPrimary else RedDanger,
-                        fontSize = 13.sp
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Surface2Dark, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("$sym.JK • ${pair.first} Lot", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Avg ${StockAnalyzer.formatRp(pair.second)} | Kini ${StockAnalyzer.formatRp(mkt)}", color = TextMuted, fontSize = 11.sp)
+                        }
+                        Text(
+                            "${if (pl >= 0) "+" else ""}${StockAnalyzer.formatRp(pl)}",
+                            color = if (pl >= 0) GreenPrimary else RedDanger,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }
     }
 
-    // History with MENUNGGU / SEDANG BERJALAN / SELESAI + Tanggal/Waktu + Hapus
+    // 5. Riwayat & Antrean
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Riwayat Transaksi & Status", color = TextPrimary, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Riwayat Transaksi", color = TextPrimary, fontWeight = FontWeight.Bold)
+                if (historyList.isNotEmpty()) {
+                    TextButton(onClick = onClearAllHistory) { Text("Hapus Semua", color = RedDanger, fontSize = 12.sp) }
+                }
+            }
 
             pendingOrders.forEach { o ->
                 Row(
@@ -1000,9 +1199,7 @@ fun DemoTradingScreen(
                         Text("${o.ticker} ${o.side} ${o.lots} Lot @ ${StockAnalyzer.formatRp(o.price)}", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text("${o.timestamp} • [MENUNGGU HARGA]", color = GoldWarn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    TextButton(onClick = { onCancelPending(o) }) {
-                        Text("Batal", color = RedDanger, fontSize = 12.sp)
-                    }
+                    TextButton(onClick = { onCancelPending(o) }) { Text("Batal", color = RedDanger, fontSize = 12.sp) }
                 }
             }
 
@@ -1027,15 +1224,24 @@ fun DemoTradingScreen(
                         Text("${tx.ticker} ${tx.side} ${tx.lots} Lot @ ${StockAnalyzer.formatRp(tx.price)}$plInfo", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text("${tx.timestamp} • [$statusText]", color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    TextButton(onClick = { onDeleteHistory(tx) }) {
-                        Text("Hapus", color = TextMuted, fontSize = 12.sp)
-                    }
+                    TextButton(onClick = { onDeleteHistory(tx) }) { Text("Hapus", color = TextMuted, fontSize = 12.sp) }
                 }
             }
 
             if (pendingOrders.isEmpty() && historyList.isEmpty()) {
                 Text("Belum ada transaksi.", color = TextMuted, fontSize = 13.sp)
             }
+        }
+    }
+}
+
+@Composable
+fun MetricBox(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
+    Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(10.dp), modifier = modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Text(label, color = TextMuted, fontSize = 11.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1098,10 +1304,10 @@ fun NewsScreen(
 @Composable
 fun BeginnerGuideScreen() {
     val lessons = listOf(
-        "1. Apa itu Saham & 1 Lot?" to "Saham adalah bukti kepemilikan perusahaan. Di Bursa Efek Indonesia (BEI), minimal pembelian adalah 1 Lot = 100 lembar saham. Jadi jika harga BBCA Rp 9.850, maka 1 Lot = Rp 985.000.",
-        "2. Cara Membaca Candlestick" to "Candle HIJAU berarti harga ditutup lebih tinggi daripada harga buka (banyak pembeli). Candle MERAH berarti harga ditutup turun (banyak penjual). Garis tipis di atas/bawah disebut sumbu (ekor) yang menunjukkan harga tertinggi dan terendah.",
-        "3. Arti Support, Resistance, Entry, TP & SL" to "Support adalah batas bawah tempat harga sering memantul naik (cocok untuk Entry/Beli). Resistance adalah batas atas tempat harga sering tertahan (cocok untuk Take Profit / TP). Stop Loss (SL) adalah batas jual rugi otomatis agar kerugian tidak membesar.",
-        "4. Aturan Emas Pemula (Anti-Rugi)" to "Selalu siapkan batas risiko maksimal 1%–2% dari total modal per transaksi, jangan membeli sekaligus di satu harga (cicil di area Entry), dan jangan mengejar saham yang sudah naik terlalu tinggi (FOMO)."
+        "1. Apa itu Saham & 1 Lot?" to "Saham adalah bukti kepemilikan perusahaan. Di Bursa Efek Indonesia (BEI), minimal pembelian adalah 1 Lot = 100 lembar saham.",
+        "2. Cara Membaca Candlestick" to "Candle HIJAU berarti harga ditutup naik. Candle MERAH berarti harga ditutup turun. Sumbu tipis di atas/bawah menunjukkan harga tertinggi dan terendah.",
+        "3. Arti Support, Resistance, Entry, TP & SL" to "Support adalah batas bawah (cocok untuk Entry/Beli). Resistance adalah batas atas (cocok untuk Take Profit / TP). Stop Loss (SL) adalah batas jual rugi agar kerugian tidak membesar.",
+        "4. Aturan Emas Pemula" to "Batasi risiko maksimal 1%–2% dari modal per transaksi, cicil di area Entry, dan jangan FOMO mengejar saham yang sudah naik terlalu tinggi."
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
