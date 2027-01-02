@@ -247,13 +247,25 @@ fun ArthaApp() {
         }
     }
 
-    // Periodic News & Hot Stock Auto-Update every 2 minutes
+    // Periodic News, Hot Stock & App Update Check every 2 minutes
     LaunchedEffect(Unit) {
         while (true) {
             delay(120_000L)
             val alerts = NewsService.scanHotStocks(listOf("BBCA", "BBRI", "BMRI", "TLKM", "ASII"))
             if (alerts.isNotEmpty()) hotAlerts = alerts
             newsList = NewsService.fetchIdxNews("saham $activeTicker IHSG")
+            try {
+                val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+                val currentCode = if (Build.VERSION.SDK_INT >= 28) {
+                    pInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pInfo.versionCode.toLong()
+                }
+                val found = UpdateChecker.checkForUpdate(currentCode)
+                if (found != null) availableUpdate = found
+            } catch (_: Exception) {
+            }
         }
     }
 
