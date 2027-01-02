@@ -1,12 +1,12 @@
 {
-  "latestVersionCode": 26,
-  "latestVersionName": "1.0.26",
+  "latestVersionCode": 27,
+  "latestVersionName": "1.0.27",
   "downloadUrl": "https://github.com/gorengkentang2026-cmyk/artha-/releases/latest",
   "changelog": [
-    "Login & hubungkan Akun Google untuk menyimpan riwayat transaksi per akun",
-    "Kursor garis geser (Crosshair) & slider untuk melacak harga candle sebelumnya",
-    "Konfirmasi dialog untuk Reset Saldo, Batal Order, dan Hapus Riwayat",
-    "Tampilan menu Demo lebih rapi dengan ringkasan aset 2x2 & tombol persentase",
-    "Peningkatan akurasi analisa dengan MACD, EMA 9/21, dan Konfirmasi Volume"
+    "Perbaikan tampilan atas agar tidak menabrak jam/sinyal HP (status bar padding)",
+    "Take Profit & Stop Loss lebih disiplin dan akurat (rasio minimal 1:1.5, SL maksimal ~4%)",
+    "Perbaikan status Demo FIFO: transaksi BELI langsung SELESAI saat semua lot terjual/TP",
+    "Order MENUNGGU otomatis tereksekusi saat harga menyentuh target (termasuk high/low candle)",
+    "Fitur Log Out & perbaikan Login akun Google"
   ]
 }
