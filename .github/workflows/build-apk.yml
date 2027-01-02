@@ -27,10 +27,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Signed Release APK
+      - name: Normalize Keystore Alias & Build Signed Release APK
         env:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
+          ALIAS=$(keytool -list -keystore app/artha-signing.p12 -storetype PKCS12 -storepass artha2027 | grep -E "PrivateKeyEntry|keyEntry" | head -n1 | cut -d',' -f1 | xargs)
+          echo "Detected alias: [$ALIAS]"
+          if [ -n "$ALIAS" ] && [ "$ALIAS" != "artha" ]; then
+            keytool -changealias -alias "$ALIAS" -destalias "artha" -keystore app/artha-signing.p12 -storetype PKCS12 -storepass artha2027 -keypass artha2027
+          fi
           gradle assembleRelease --no-daemon
           mv app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/Artha-v1.0.${{ github.run_number }}.apk
 
