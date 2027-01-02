@@ -27,23 +27,12 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK (Signed Release if Secret exists, else Debug)
+      - name: Build Signed Release APK
         env:
           BUILD_NUMBER: ${{ github.run_number }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_KEY" ]; then
-            echo "$SIGNING_KEY" | base64 -d > app/artha-release.jks
-            export KEYSTORE_FILE="artha-release.jks"
-            gradle assembleRelease --no-daemon
-            mv app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/Artha-v1.0.${{ github.run_number }}.apk
-          else
-            gradle assembleDebug --no-daemon
-            mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/Artha-v1.0.${{ github.run_number }}.apk
-          fi
+          gradle assembleRelease --no-daemon
+          mv app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/Artha-v1.0.${{ github.run_number }}.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
