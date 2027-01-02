@@ -44,6 +44,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -59,6 +62,9 @@ private val GoldWarn = Color(0xFFF59E0B)
 private val TextPrimary = Color(0xFFE8EEF5)
 private val TextMuted = Color(0xFF8FA1B3)
 
+fun nowTimestamp(): String =
+    SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale("id", "ID")).format(Date())
+
 data class PendingOrder(
     val id: Long,
     val ticker: String,
@@ -66,16 +72,19 @@ data class PendingOrder(
     val lots: Int,
     val price: Double,
     val reservedCash: Double = 0.0,
-    val avgBuyPrice: Double = 0.0
+    val avgBuyPrice: Double = 0.0,
+    val timestamp: String = nowTimestamp()
 )
 
 data class DemoTradeHistory(
+    val id: Long = System.currentTimeMillis() + Random.nextLong(1000),
     val ticker: String,
     val side: String,
     val lots: Int,
     val price: Double,
     val total: Double,
-    val realizedPL: Double = 0.0
+    val realizedPL: Double = 0.0,
+    val timestamp: String = nowTimestamp()
 )
 
 class MainActivity : ComponentActivity() {
@@ -126,21 +135,38 @@ fun ArthaApp() {
         holdings.forEach { (k, v) ->
             hJson.put(k, JSONObject().put("lots", v.first).put("avg", v.second))
         }
+        val pendArr = JSONArray()
+        pendingOrders.forEach { o ->
+            pendArr.put(
+                JSONObject()
+                    .put("id", o.id)
+                    .put("ticker", o.ticker)
+                    .put("side", o.side)
+                    .put("lots", o.lots)
+                    .put("price", o.price)
+                    .put("reservedCash", o.reservedCash)
+                    .put("avgBuyPrice", o.avgBuyPrice)
+                    .put("timestamp", o.timestamp)
+            )
+        }
         val histArr = JSONArray()
-        historyList.take(40).forEach { tx ->
+        historyList.take(50).forEach { tx ->
             histArr.put(
                 JSONObject()
+                    .put("id", tx.id)
                     .put("ticker", tx.ticker)
                     .put("side", tx.side)
                     .put("lots", tx.lots)
                     .put("price", tx.price)
                     .put("total", tx.total)
                     .put("pl", tx.realizedPL)
+                    .put("timestamp", tx.timestamp)
             )
         }
         prefs.edit()
             .putFloat("cash", demoCash.toFloat())
             .putString("holdings", hJson.toString())
+            .putString("pending", pendArr.toString())
             .putString("history", histArr.toString())
             .apply()
     }
@@ -155,6 +181,25 @@ fun ArthaApp() {
                     holdings[k] = item.getInt("lots") to item.getDouble("avg")
                 }
             }
+            val pendStr = prefs.getString("pending", null)
+            if (pendStr != null) {
+                val arr = JSONArray(pendStr)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    pendingOrders.add(
+                        PendingOrder(
+                            id = o.getLong("id"),
+                            ticker = o.getString("ticker"),
+                            side = o.getString("side"),
+                            lots = o.getInt("lots"),
+                            price = o.getDouble("price"),
+                            reservedCash = o.optDouble("reservedCash", 0.0),
+                            avgBuyPrice = o.optDouble("avgBuyPrice", 0.0),
+                            timestamp = o.optString("timestamp", nowTimestamp())
+                        )
+                    )
+                }
+            }
             val histStr = prefs.getString("history", null)
             if (histStr != null) {
                 val arr = JSONArray(histStr)
@@ -162,12 +207,14 @@ fun ArthaApp() {
                     val o = arr.getJSONObject(i)
                     historyList.add(
                         DemoTradeHistory(
-                            o.getString("ticker"),
-                            o.getString("side"),
-                            o.getInt("lots"),
-                            o.getDouble("price"),
-                            o.getDouble("total"),
-                            o.getDouble("pl")
+                            id = o.optLong("id", System.currentTimeMillis() + i),
+                            ticker = o.getString("ticker"),
+                            side = o.getString("side"),
+                            lots = o.getInt("lots"),
+                            price = o.getDouble("price"),
+                            total = o.getDouble("total"),
+                            realizedPL = o.getDouble("pl"),
+                            timestamp = o.optString("timestamp", nowTimestamp())
                         )
                     )
                 }
@@ -188,16 +235,21 @@ fun ArthaApp() {
                 } else {
                     holdings[sym] = o.lots to o.price
                 }
-                historyList.add(0, DemoTradeHistory(sym, "BELI", o.lots, o.price, o.reservedCash))
+                historyList.add(0, DemoTradeHistory(ticker = sym, side = "BELI", lots = o.lots, price = o.price, total = o.reservedCash))
                 toRemove.add(o)
                 changed = true
             } else if (o.side == "JUAL" && curPrice >= o.price) {
-                val net = o.price * o.lots * 100 * (1 - 0.0025)
-                val cost = o.avgBuyPrice * o.lots * 100 * 1.0015
-                demoCash += net
-                historyList.add(0, DemoTradeHistory(sym, "JUAL", o.lots, o.price, net, net - cost))
+                val ex = holdings[sym]
+                if (ex != null && ex.first >= o.lots) {
+                    val rem = ex.first - o.lots
+                    if (rem <= 0) holdings.remove(sym) else holdings[sym] = rem to ex.second
+                    val net = o.price * o.lots * 100 * (1 - 0.0025)
+                    val cost = ex.second * o.lots * 100 * 1.0015
+                    demoCash += net
+                    historyList.add(0, DemoTradeHistory(ticker = sym, side = "JUAL", lots = o.lots, price = o.price, total = net, realizedPL = net - cost))
+                    changed = true
+                }
                 toRemove.add(o)
-                changed = true
             }
         }
         pendingOrders.removeAll(toRemove)
@@ -497,6 +549,7 @@ fun ArthaApp() {
             }
 
             1 -> if (res != null) {
+                var orderFeedback by remember { mutableStateOf("") }
                 DemoTradingScreen(
                     activeTicker = activeTicker,
                     currentPrice = res.currentPrice,
@@ -507,6 +560,7 @@ fun ArthaApp() {
                     lastPrices = lastPrices,
                     pendingOrders = pendingOrders,
                     historyList = historyList,
+                    orderFeedback = orderFeedback,
                     onBuy = { lots, price ->
                         val cost = price * lots * 100 * 1.0015
                         if (cost <= demoCash) {
@@ -519,34 +573,57 @@ fun ArthaApp() {
                                 } else {
                                     holdings[activeTicker] = lots to price
                                 }
-                                historyList.add(0, DemoTradeHistory(activeTicker, "BELI", lots, price, cost))
+                                historyList.add(0, DemoTradeHistory(ticker = activeTicker, side = "BELI", lots = lots, price = price, total = cost))
+                                orderFeedback = "Berhasil BELI $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (SEDANG BERJALAN)."
                             } else {
                                 pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "BELI", lots, price, reservedCash = cost))
+                                orderFeedback = "Antri BELI $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (MENUNGGU harga turun)."
                             }
                             saveDemoState()
+                        } else {
+                            orderFeedback = "Saldo kas tidak cukup (butuh ${StockAnalyzer.formatRp(cost)})."
                         }
                     },
                     onSell = { lots, price ->
                         val ex = holdings[activeTicker]
-                        if (ex != null && lots <= ex.first) {
-                            val rem = ex.first - lots
-                            if (rem <= 0) holdings.remove(activeTicker) else holdings[activeTicker] = rem to ex.second
+                        val reservedSellLots = pendingOrders.filter { it.ticker == activeTicker && it.side == "JUAL" }.sumOf { it.lots }
+                        val availableLots = (ex?.first ?: 0) - reservedSellLots
+                        if (ex != null && lots <= availableLots) {
                             if (price <= res.currentPrice) {
+                                val rem = ex.first - lots
+                                if (rem <= 0) holdings.remove(activeTicker) else holdings[activeTicker] = rem to ex.second
                                 val net = price * lots * 100 * (1 - 0.0025)
                                 val cost = ex.second * lots * 100 * 1.0015
                                 demoCash += net
-                                historyList.add(0, DemoTradeHistory(activeTicker, "JUAL", lots, price, net, net - cost))
+                                historyList.add(0, DemoTradeHistory(ticker = activeTicker, side = "JUAL", lots = lots, price = price, total = net, realizedPL = net - cost))
+                                orderFeedback = "SELESAI! Terjual $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)}."
                             } else {
+                                // Tetap biarkan di holdings sampai harga realtime menyentuh target jual!
                                 pendingOrders.add(PendingOrder(System.currentTimeMillis(), activeTicker, "JUAL", lots, price, avgBuyPrice = ex.second))
+                                orderFeedback = "Antri JUAL $lots Lot $activeTicker di ${StockAnalyzer.formatRp(price)} (MENUNGGU harga mencapai target)."
                             }
                             saveDemoState()
+                        } else {
+                            orderFeedback = "Lot tidak mencukupi (tersedia $availableLots Lot)."
                         }
+                    },
+                    onCancelPending = { order ->
+                        if (pendingOrders.remove(order)) {
+                            if (order.side == "BELI") demoCash += order.reservedCash
+                            orderFeedback = "Order ${order.side} ${order.ticker} dibatalkan."
+                            saveDemoState()
+                        }
+                    },
+                    onDeleteHistory = { tx ->
+                        historyList.remove(tx)
+                        saveDemoState()
                     },
                     onReset = {
                         demoCash = 10_000_000.0
                         holdings.clear()
                         pendingOrders.clear()
                         historyList.clear()
+                        orderFeedback = "Saldo di-reset ke Rp 10.000.000 & semua transaksi dihapus."
                         saveDemoState()
                     }
                 )
@@ -819,8 +896,11 @@ fun DemoTradingScreen(
     lastPrices: Map<String, Double>,
     pendingOrders: List<PendingOrder>,
     historyList: List<DemoTradeHistory>,
+    orderFeedback: String,
     onBuy: (Int, Double) -> Unit,
     onSell: (Int, Double) -> Unit,
+    onCancelPending: (PendingOrder) -> Unit,
+    onDeleteHistory: (DemoTradeHistory) -> Unit,
     onReset: () -> Unit
 ) {
     var priceText by remember(activeTicker) { mutableStateOf(currentPrice.toInt().toString()) }
@@ -877,7 +957,10 @@ fun DemoTradingScreen(
                     modifier = Modifier.weight(1f)
                 ) { Text("JUAL", fontWeight = FontWeight.Bold) }
             }
-            TextButton(onClick = onReset) { Text("Reset Saldo Rp 10 Juta", color = TextMuted) }
+            if (orderFeedback.isNotBlank()) {
+                Text(orderFeedback, color = BlueInfo, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            TextButton(onClick = onReset) { Text("Reset Saldo & Semua Transaksi", color = RedDanger) }
         }
     }
 
@@ -899,19 +982,57 @@ fun DemoTradingScreen(
         }
     }
 
-    // History with MENUNGGU / SEDANG BERJALAN / SELESAI
+    // History with MENUNGGU / SEDANG BERJALAN / SELESAI + Tanggal/Waktu + Hapus
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Riwayat Transaksi", color = TextPrimary, fontWeight = FontWeight.Bold)
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Riwayat Transaksi & Status", color = TextPrimary, fontWeight = FontWeight.Bold)
+
             pendingOrders.forEach { o ->
-                Text("• ${o.ticker} ${o.side} ${o.lots} Lot @ ${StockAnalyzer.formatRp(o.price)} — [MENUNGGU]", color = GoldWarn, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Surface2Dark, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${o.ticker} ${o.side} ${o.lots} Lot @ ${StockAnalyzer.formatRp(o.price)}", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("${o.timestamp} • [MENUNGGU HARGA]", color = GoldWarn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { onCancelPending(o) }) {
+                        Text("Batal", color = RedDanger, fontSize = 12.sp)
+                    }
+                }
             }
+
             historyList.forEach { tx ->
                 val holding = holdings[tx.ticker]
-                val status = if (tx.side == "BELI" && holding != null && holding.first > 0) "SEDANG BERJALAN" else "SELESAI"
-                val col = if (status == "SEDANG BERJALAN") BlueInfo else GreenPrimary
-                Text("• ${tx.ticker} ${tx.side} ${tx.lots} Lot @ ${StockAnalyzer.formatRp(tx.price)} — [$status]", color = col, fontSize = 13.sp)
+                val isRunning = tx.side == "BELI" && holding != null && holding.first > 0
+                val statusText = if (isRunning) "SEDANG BERJALAN" else "SELESAI"
+                val statusColor = if (isRunning) BlueInfo else GreenPrimary
+                val plInfo = if (tx.side == "JUAL") {
+                    " • ${if (tx.realizedPL >= 0) "+" else ""}${StockAnalyzer.formatRp(tx.realizedPL)}"
+                } else ""
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Surface2Dark, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${tx.ticker} ${tx.side} ${tx.lots} Lot @ ${StockAnalyzer.formatRp(tx.price)}$plInfo", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("${tx.timestamp} • [$statusText]", color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { onDeleteHistory(tx) }) {
+                        Text("Hapus", color = TextMuted, fontSize = 12.sp)
+                    }
+                }
             }
+
             if (pendingOrders.isEmpty() && historyList.isEmpty()) {
                 Text("Belum ada transaksi.", color = TextMuted, fontSize = 13.sp)
             }

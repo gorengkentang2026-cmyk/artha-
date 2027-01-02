@@ -1,11 +1,11 @@
 {
-  "latestVersionCode": 10,
-  "latestVersionName": "1.0.10",
+  "latestVersionCode": 24,
+  "latestVersionName": "1.0.24",
   "downloadUrl": "https://github.com/gorengkentang2026-cmyk/artha-/releases/latest",
   "changelog": [
-    "Candlestick lebih detail (garis MA20, bar Volume, grid harga & crosshair)",
-    "Label tanggal/waktu di sumbu bawah grafik",
-    "Ketuk candle untuk melihat detail Open, High, Low, Close & Tanggal",
-    "Tombol Mode Landscape / Portrait & rotasi layar tanpa reset data"
+    "Perbaikan bug Demo: transaksi beli tetap SEDANG BERJALAN sampai order jual menyentuh target harga",
+    "Tanggal & waktu lengkap di riwayat transaksi + tombol Hapus & Batal",
+    "Tombol Reset Saldo & Semua Transaksi",
+    "Ikon aplikasi ARTHA dipotong persegi tengah (center & full)"
   ]
 }
