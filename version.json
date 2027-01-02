@@ -1,13 +1,11 @@
 {
-  "latestVersionCode": 9,
-  "latestVersionName": "1.0.9",
+  "latestVersionCode": 10,
+  "latestVersionName": "1.0.10",
   "downloadUrl": "https://github.com/gorengkentang2026-cmyk/artha-/releases/latest",
   "changelog": [
-    "Ikon aplikasi baru ARTHA Saham Analisa",
-    "Pinch-to-zoom 2 jari & harga realtime pada grafik candlestick",
-    "Penjelasan warna garis TP, Entry, Stop Loss & metode analisa",
-    "Fitur Berita Saham BEI & Notifikasi Saham Potensial Naik",
-    "Tab Belajar Saham khusus untuk pemula",
-    "Akun Demo Realtime tersimpan otomatis"
+    "Candlestick lebih detail (garis MA20, bar Volume, grid harga & crosshair)",
+    "Label tanggal/waktu di sumbu bawah grafik",
+    "Ketuk candle untuk melihat detail Open, High, Low, Close & Tanggal",
+    "Tombol Mode Landscape / Portrait & rotasi layar tanpa reset data"
   ]
 }

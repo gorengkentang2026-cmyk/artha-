@@ -1,7 +1,10 @@
 package com.stockbitidx.analyzer
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
@@ -11,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -25,9 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -461,9 +468,10 @@ fun ArthaApp() {
                     AssistChip(onClick = { zoomCount = min(65, zoomCount + 10) }, label = { Text("-") })
                 }
 
-                // Zoomable Candlestick with Realtime Price Tag
+                // Zoomable Candlestick with Realtime Price Tag, Dates, MA20, Volume & Landscape toggle
                 CandlestickChart(
                     candles = candles,
+                    sma20 = res.sma20,
                     zoomCount = zoomCount,
                     panOffset = panOffset,
                     plan = res.plan,
@@ -564,6 +572,7 @@ fun ActionBox(title: String, value: String, accent: Color) {
 @Composable
 fun CandlestickChart(
     candles: List<Candle>,
+    sma20: List<Double?>,
     zoomCount: Int,
     panOffset: Int,
     plan: TradePlan,
@@ -572,24 +581,74 @@ fun CandlestickChart(
     onPanChange: (Int) -> Unit
 ) {
     if (candles.isEmpty()) return
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     val total = candles.size
     val count = zoomCount.coerceIn(12, total)
     val endIdx = (total - panOffset).coerceIn(count, total)
     val startIdx = max(0, endIdx - count)
     val visible = candles.subList(startIdx, endIdx)
+    val visibleSma = if (sma20.size == total) sma20.subList(startIdx, endIdx) else emptyList()
+
+    var selectedIdx by remember(startIdx, endIdx) { mutableIntStateOf(visible.lastIndex) }
+    val inspected = visible.getOrElse(selectedIdx) { visible.last() }
 
     Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(10.dp)) {
-            Text(
-                "Cubit 2 jari untuk zoom • Geser untuk histori",
-                color = TextMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Header + Rotate Portrait/Landscape button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Cubit 2 jari (zoom) • Ketuk candle (detail) • Geser (histori)",
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                AssistChip(
+                    onClick = {
+                        activity?.requestedOrientation = if (isLandscape) {
+                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        } else {
+                            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        }
+                    },
+                    label = { Text(if (isLandscape) "Mode Portrait" else "Mode Landscape", fontSize = 11.sp) }
+                )
+            }
+
+            // Detailed OHLCV + Date Banner for tapped candle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Surface2Dark, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(inspected.date, color = BlueInfo, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "O:${inspected.open.roundToInt()} H:${inspected.high.roundToInt()} L:${inspected.low.roundToInt()} C:${inspected.close.roundToInt()}",
+                    color = if (inspected.close >= inspected.open) GreenPrimary else RedDanger,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp)
+                    .height(if (isLandscape) 310.dp else 270.dp)
+                    .pointerInput(total, visible.size) {
+                        detectTapGestures { offset ->
+                            val chartW = max(100f, size.width - 140f)
+                            val idx = ((offset.x / chartW) * visible.size).toInt().coerceIn(0, visible.lastIndex)
+                            selectedIdx = idx
+                        }
+                    }
                     .pointerInput(total) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             if (zoom > 1.03f) onZoomChange(-2)
@@ -600,26 +659,41 @@ fun CandlestickChart(
                     }
             ) {
                 val rightPad = 140f
+                val bottomPad = 40f
                 val chartW = max(100f, size.width - rightPad)
+                val priceH = max(100f, (size.height - bottomPad) * 0.82f)
+                val volTop = priceH + 8f
+                val volH = max(20f, (size.height - bottomPad) - volTop)
+
                 val minP = min(visible.minOf { it.low }, plan.sl) * 0.994
                 val maxP = max(visible.maxOf { it.high }, plan.tp2) * 1.006
                 val range = max(1.0, maxP - minP)
-                val yOf = { p: Double -> ((maxP - p) / range * size.height).toFloat() }
+                val yOf = { p: Double -> ((maxP - p) / range * priceH).toFloat() }
+
+                // Gridlines (Horizontal)
+                val gridColor = Color(0xFF1F2B38)
+                for (g in 0..4) {
+                    val gy = (priceH / 4f) * g
+                    drawLine(gridColor, Offset(0f, gy), Offset(chartW, gy), strokeWidth = 1f)
+                }
 
                 val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-                // TP1 & TP2 (Hijau)
                 drawLine(GreenPrimary, Offset(0f, yOf(plan.tp1)), Offset(chartW, yOf(plan.tp1)), strokeWidth = 2.5f, pathEffect = dash)
-                // Entry (Biru)
                 drawLine(BlueInfo, Offset(0f, yOf(plan.entryMid)), Offset(chartW, yOf(plan.entryMid)), strokeWidth = 2.5f, pathEffect = dash)
-                // Stop Loss (Merah)
                 drawLine(RedDanger, Offset(0f, yOf(plan.sl)), Offset(chartW, yOf(plan.sl)), strokeWidth = 2.5f, pathEffect = dash)
 
-                // Realtime Current Price Line (Kuning)
                 val curY = yOf(currentPrice)
                 drawLine(GoldWarn, Offset(0f, curY), Offset(chartW, curY), strokeWidth = 2f, pathEffect = dash)
 
                 val stepX = chartW / visible.size
                 val cw = max(5f, stepX * 0.62f)
+                val maxVol = max(1L, visible.maxOf { it.volume }).toFloat()
+
+                // Highlight selected candle vertical crosshair
+                val selX = selectedIdx * stepX + stepX / 2f
+                drawLine(Color(0x44FFFFFF), Offset(selX, 0f), Offset(selX, priceH + volH), strokeWidth = 1.5f)
+
+                // Candlesticks + Volume Bars
                 visible.forEachIndexed { i, c ->
                     val cx = i * stepX + stepX / 2f
                     val col = if (c.close >= c.open) GreenPrimary else RedDanger
@@ -627,18 +701,66 @@ fun CandlestickChart(
                     val top = yOf(max(c.open, c.close))
                     val bot = yOf(min(c.open, c.close))
                     drawRect(col, topLeft = Offset(cx - cw / 2f, top), size = Size(cw, max(3f, bot - top)))
+
+                    // Volume bar
+                    val barH = (c.volume / maxVol) * volH
+                    drawRect(
+                        col.copy(alpha = 0.38f),
+                        topLeft = Offset(cx - cw / 2f, volTop + volH - barH),
+                        size = Size(cw, max(2f, barH))
+                    )
+                }
+
+                // MA20 Line
+                if (visibleSma.size == visible.size) {
+                    val maPath = Path()
+                    var started = false
+                    visibleSma.forEachIndexed { i, maVal ->
+                        if (maVal != null) {
+                            val mx = i * stepX + stepX / 2f
+                            val my = yOf(maVal)
+                            if (!started) {
+                                maPath.moveTo(mx, my)
+                                started = true
+                            } else {
+                                maPath.lineTo(mx, my)
+                            }
+                        }
+                    }
+                    if (started) {
+                        drawPath(maPath, color = BlueInfo, style = Stroke(width = 2.5f))
+                    }
+                }
+
+                // Bottom X-Axis Date Labels (Tanggal)
+                val datePaint = Paint().apply {
+                    isAntiAlias = true
+                    textSize = 23f
+                    color = android.graphics.Color.parseColor("#8FA1B3")
+                    textAlign = Paint.Align.CENTER
+                }
+                val labelCount = if (isLandscape) 5 else 3
+                for (k in 0..labelCount) {
+                    val idx = min(visible.lastIndex, (k.toFloat() / labelCount * visible.lastIndex).roundToInt())
+                    val lx = (idx * stepX + stepX / 2f).coerceIn(45f, chartW - 45f)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        visible[idx].date.take(10),
+                        lx,
+                        size.height - 8f,
+                        datePaint
+                    )
                 }
 
                 // Price labels on right axis + Realtime Price Tag
                 val paint = Paint().apply {
                     isAntiAlias = true
-                    textSize = 26f
+                    textSize = 25f
                 }
                 fun drawTag(y: Float, text: String, bgColor: Int, textColor: Int) {
-                    paint.color = bgColor
-                    drawRect(Color(bgColor), topLeft = Offset(chartW + 6f, y - 22f), size = Size(rightPad - 8f, 34f))
+                    val clampedY = y.coerceIn(24f, priceH - 12f)
+                    drawRect(Color(bgColor), topLeft = Offset(chartW + 6f, clampedY - 22f), size = Size(rightPad - 8f, 32f))
                     paint.color = textColor
-                    drawContext.canvas.nativeCanvas.drawText(text, chartW + 12f, y + 3f, paint)
+                    drawContext.canvas.nativeCanvas.drawText(text, chartW + 12f, clampedY + 3f, paint)
                 }
 
                 drawTag(yOf(plan.tp1), "TP ${plan.tp1.roundToInt()}", android.graphics.Color.parseColor("#00B87C"), android.graphics.Color.BLACK)
